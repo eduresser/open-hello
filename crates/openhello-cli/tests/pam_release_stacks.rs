@@ -5,7 +5,6 @@ use std::sync::OnceLock;
 use std::thread;
 
 const DISTROS: [&str; 4] = ["opensuse", "fedora", "debian", "arch"];
-const COVERED: [&str; 3] = ["opensuse", "debian", "arch"];
 const PASSWORD: &str = "Correct-Horse-7";
 const STALE: &str = "Stale-Password-1";
 const WRONG: &str = "Wrong-Password-9";
@@ -16,6 +15,7 @@ const PAM_AUTH_ERR: &str = "7";
 struct Scenario {
     prompts: Vec<String>,
     auth: Option<String>,
+    acct: Option<String>,
     setcred: Option<String>,
     log: Vec<String>,
 }
@@ -120,6 +120,8 @@ fn parse(output: &str) -> HashMap<String, Scenario> {
                 scenario.prompts.push(prompt.to_string());
             } else if let Some(rc) = line.strip_prefix("AUTH ") {
                 scenario.auth = Some(rc.to_string());
+            } else if let Some(rc) = line.strip_prefix("ACCT ") {
+                scenario.acct = Some(rc.to_string());
             } else if let Some(rc) = line.strip_prefix("SETCRED ") {
                 scenario.setcred = Some(rc.to_string());
             } else if let Some(entry) = line.strip_prefix("LOG ") {
@@ -159,6 +161,9 @@ fn release_problems(distro: &str, name: &str, s: &Scenario) -> Vec<String> {
             s.auth
         ));
     }
+    if s.acct.as_deref() != Some(PAM_SUCCESS) {
+        problems.push(format!("{distro} {name}: account phase = {:?}", s.acct));
+    }
     if !s.prompts.is_empty() {
         problems.push(format!("{distro} {name}: prompted {:?}", s.prompts));
     }
@@ -172,7 +177,7 @@ fn release_problems(distro: &str, name: &str, s: &Scenario) -> Vec<String> {
 #[test]
 fn released_password_signs_in_without_prompt_on_each_covered_distribution_stack() {
     let runs = runs();
-    let problems: Vec<String> = COVERED
+    let problems: Vec<String> = DISTROS
         .iter()
         .flat_map(|d| {
             release_problems(
@@ -192,13 +197,8 @@ fn released_password_signs_in_without_prompt_on_each_covered_distribution_stack(
 #[test]
 fn stale_token_fails_without_prompt_and_setcred_never_sees_the_typed_password() {
     let runs = runs();
-    let placed = [
-        ("opensuse", "packaged"),
-        ("debian", "packaged"),
-        ("arch", "packaged"),
-        ("fedora", "manual-password-auth"),
-    ];
-    for (distro, placement) in placed {
+    for distro in DISTROS {
+        let placement = "packaged";
         let run = &runs[distro];
         let release = run.scenario(distro, &format!("{placement}:release"));
         assert!(
@@ -242,23 +242,13 @@ fn stale_token_fails_without_prompt_and_setcred_never_sees_the_typed_password() 
             run.output
         );
     }
-
-    let fedora = &runs["fedora"];
-    assert!(fedora.output.contains("ENABLE rc=3"), "{}", fedora.output);
-    let packaged = fedora.scenario("fedora", "packaged:release");
-    assert_eq!(packaged.prompts.len(), 1, "{}", fedora.output);
-    assert!(
-        !packaged.log.iter().any(|l| l.starts_with("OPENHELLO")),
-        "{}",
-        fedora.output
-    );
 }
 
 // @spec:AC-082
 #[test]
 fn capture_line_placed_by_enable_sees_only_the_typed_password_that_pam_unix_verified() {
     let runs = runs();
-    for distro in COVERED {
+    for distro in DISTROS {
         let run = &runs[distro];
         let typed = run.scenario(distro, "packaged:typed");
         assert_eq!(typed.auth.as_deref(), Some(PAM_SUCCESS), "{distro}: {}", run.output);
@@ -289,11 +279,4 @@ fn capture_line_placed_by_enable_sees_only_the_typed_password_that_pam_unix_veri
             run.output
         );
     }
-
-    let fedora = &runs["fedora"];
-    assert!(
-        !fedora.output.contains("pam_openhello.so capture"),
-        "{}",
-        fedora.output
-    );
 }

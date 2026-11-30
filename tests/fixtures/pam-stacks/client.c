@@ -26,7 +26,10 @@ int main(int argc, char **argv) {
   pam_fail_delay(h, 0);
   int rc = pam_authenticate(h, 0);
   printf("AUTH %d\n", rc);
-  if (rc == PAM_SUCCESS) printf("SETCRED %d\n", pam_setcred(h, PAM_ESTABLISH_CRED));
+  if (rc == PAM_SUCCESS) {
+    printf("ACCT %d\n", pam_acct_mgmt(h, 0));
+    printf("SETCRED %d\n", pam_setcred(h, PAM_ESTABLISH_CRED));
+  }
   pam_end(h, rc);
   return 0;
 }
