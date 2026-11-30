@@ -42,11 +42,16 @@ ICONS_DIR=/usr/local/share/icons/hicolor
 OS_RELEASE="${OPENHELLO_OS_RELEASE:-/etc/os-release}"
 GUI_INSTALLED=0
 
+DEPS_MIRROR=https://github.com/eduresser/open-hello/releases/download/deps-1
 ORT_VERSION=1.31.0
-ORT_SHA256=cc5c72baf5ae5c8238a6841f0897227be2d02826b9cf98eaf02fdefaeeb03a57
-YUNET_URL=https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx
+ORT_FILE=microsoft.ml.onnxruntime.$ORT_VERSION.nupkg
+ORT_URL=https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/$ORT_VERSION/$ORT_FILE
+ORT_SHA256=7e35fdb4f5adb62f01e60798e2e5ed05108f5fbbe1cca03fbcc37903cf7c5e3b
+YUNET_FILE=face_detection_yunet_2023mar.onnx
+YUNET_URL=https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/$YUNET_FILE
 YUNET_SHA256=8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4
-AURAFACE_URL=https://huggingface.co/fal/AuraFace-v1/resolve/main/glintr100.onnx
+AURAFACE_FILE=glintr100.onnx
+AURAFACE_URL=https://huggingface.co/fal/AuraFace-v1/resolve/main/$AURAFACE_FILE
 AURAFACE_SHA256=a7933ea5330113b01c9b60351d8f4c33003f145d8470ac5f0e52ee2effe25c60
 
 run() {
@@ -63,6 +68,7 @@ check_capabilities() {
   ld_cache="$($LDCONFIG -p 2>/dev/null || true)"
   command -v cc >/dev/null 2>&1 || need "C compiler and linker"
   command -v curl >/dev/null 2>&1 || need "HTTPS downloader (curl)"
+  command -v unzip >/dev/null 2>&1 || need "ZIP extractor (unzip)"
   command -v tpm2_createprimary >/dev/null 2>&1 || need "TPM 2.0 command-line tools (tpm2_createprimary)"
   command -v tpm2_ptool >/dev/null 2>&1 || need "PKCS#11 TPM store tool (tpm2_ptool)"
   python3 -c 'import tpm2_pkcs11' >/dev/null 2>&1 || need "Python module tpm2_pkcs11 for the interpreter at $(command -v python3 || echo python3)"
@@ -91,24 +97,33 @@ ensure_rust() {
 }
 
 fetch_verified() {
-  local url="$1" sha="$2" dest="$3"
+  local sha="$1" dest="$2" url
+  shift 2
   if [ -f "$dest" ] && [ "$(sha256sum "$dest" | cut -d' ' -f1)" = "$sha" ]; then return; fi
-  run curl -fL --retry 3 -o "$dest.part" "$url"
-  if [ "$DRY_RUN" = 0 ]; then
-    [ "$(sha256sum "$dest.part" | cut -d' ' -f1)" = "$sha" ] || { rm -f "$dest.part"; echo "checksum mismatch for $url" >&2; exit 1; }
-  fi
-  run mv "$dest.part" "$dest"
+  if [ "$DRY_RUN" = 1 ]; then echo "+ curl -fL --retry 3 -o $dest $1"; return; fi
+  for url in "$@"; do
+    if curl -fL --retry 3 -o "$dest.part" "$url" && [ "$(sha256sum "$dest.part" | cut -d' ' -f1)" = "$sha" ]; then
+      mv "$dest.part" "$dest"
+      return
+    fi
+    echo "no file with sha256 $sha at $url" >&2
+  done
+  rm -f "$dest.part"
+  exit 1
 }
 
 install_runtime_and_models() {
   run install -d -m 0755 "$MODELS_DIR" "$LIB_DIR"
   local work
   work="$(mktemp -d)"
-  fetch_verified "https://github.com/microsoft/onnxruntime/releases/download/v$ORT_VERSION/onnxruntime-linux-x64-$ORT_VERSION.tgz" "$ORT_SHA256" "$work/ort.tgz"
-  run tar -xzf "$work/ort.tgz" --no-same-owner -C "$work"
-  run cp -a --no-preserve=ownership --remove-destination "$work/onnxruntime-linux-x64-$ORT_VERSION/lib/." "$LIB_DIR/"
-  fetch_verified "$YUNET_URL" "$YUNET_SHA256" "$MODELS_DIR/yunet.onnx"
-  fetch_verified "$AURAFACE_URL" "$AURAFACE_SHA256" "$MODELS_DIR/glintr100.onnx"
+  fetch_verified "$ORT_SHA256" "$work/ort.nupkg" "$DEPS_MIRROR/$ORT_FILE" "$ORT_URL"
+  run unzip -qjo "$work/ort.nupkg" 'runtimes/linux-x64/native/*.so' -d "$work/ort"
+  run install -m 0755 "$work/ort/libonnxruntime.so" "$LIB_DIR/libonnxruntime.so.$ORT_VERSION"
+  run install -m 0755 "$work/ort/libonnxruntime_providers_shared.so" "$LIB_DIR/"
+  run ln -sfn "libonnxruntime.so.$ORT_VERSION" "$LIB_DIR/libonnxruntime.so.1"
+  run ln -sfn libonnxruntime.so.1 "$LIB_DIR/libonnxruntime.so"
+  fetch_verified "$YUNET_SHA256" "$MODELS_DIR/yunet.onnx" "$DEPS_MIRROR/$YUNET_FILE" "$YUNET_URL"
+  fetch_verified "$AURAFACE_SHA256" "$MODELS_DIR/glintr100.onnx" "$DEPS_MIRROR/$AURAFACE_FILE" "$AURAFACE_URL"
   rm -rf "$work"
 }
 
