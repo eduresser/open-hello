@@ -1,21 +1,21 @@
-# Fixtures de quadros IR
+# IR frame fixtures
 
-Quadros infravermelhos gravados da câmera do próprio desenvolvedor, usados pelos testes sem câmera ao vivo.
+Infrared frames recorded from the developer's own camera, used by the tests that run without a live camera.
 
-## Regras
+## Rules
 
-- Somente quadros da câmera do desenvolvedor. Nunca datasets de terceiros (licenciamento).
-- Datasets NIR públicos servem apenas para calibração de FAR offline e local; ficam fora do repositório.
-- Cada pessoa é um diretório `tests/fixtures/<identidade>/` com quadros `NNN.pgm`.
-- Formato: PGM binário (`P5`), 8 bits, escala de cinza, resolução nativa do nó IR.
-- Capturas de pessoas além do desenvolvedor exigem consentimento escrito e não entram no git sem ele.
+- Only frames from the developer's camera. Never third-party datasets (licensing).
+- Public NIR datasets are only for offline, local FAR calibration; they stay out of the repository.
+- Each person is a directory `tests/fixtures/<identity>/` with `NNN.pgm` frames.
+- Format: binary PGM (`P5`), 8-bit grayscale, native resolution of the IR node.
+- Captures of anyone other than the developer need written consent and do not enter git without it.
 
-## Formato esperado
+## Expected format
 
-`tests/support/frame_fixtures.rs` lê e grava esse formato (`read_pgm`, `write_pgm`, `load_identity`, `load_all_identities`).
+`tests/support/frame_fixtures.rs` reads and writes this format (`read_pgm`, `write_pgm`, `load_identity`, `load_all_identities`).
 
-## Como gravar
+## How to record
 
-1. Descobrir o payload do emissor IR com `linux-enable-ir-emitter` (ASM-004) e exportar `OPENHELLO_IR_EMITTER=unidade:seletor:payloadhex`.
-2. Usar `Sensor Adapter` (`sensor-adapter-ir`) para capturar quadros e gravá-los com `write_pgm`.
-3. Variar pose (yaw de -45° a 45°) e iluminação.
+1. Find the IR emitter payload with `linux-enable-ir-emitter` (ASM-004) and export `OPENHELLO_IR_EMITTER=unit:selector:hexpayload`.
+2. Use the `Sensor Adapter` (`sensor-adapter-ir`) to capture frames and save them with `write_pgm`.
+3. Vary pose (yaw from -45° to 45°) and lighting.
