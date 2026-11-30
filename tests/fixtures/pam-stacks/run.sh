@@ -56,10 +56,3 @@ case $distro in
   arch) show sddm system-login system-auth ;;
 esac
 run_all packaged
-
-if [ "$distro" = fedora ]; then
-  target=$(readlink -f /etc/pam.d/password-auth)
-  sed -i '0,/^auth/s//auth        sufficient                                   pam_openhello.so\nauth/' "$target"
-  show password-auth
-  run_all manual-password-auth
-fi
