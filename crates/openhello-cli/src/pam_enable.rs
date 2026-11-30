@@ -637,25 +637,47 @@ fn link_target(dirs: &Dirs, name: &str) -> Option<String> {
     is_regular(&resolve(dirs, target)).then(|| target.to_string())
 }
 
-fn wrapper_content(module_args: &[String], target: &str) -> String {
+const FORWARDED_PHASES: [&str; 3] = ["account", "password", "session"];
+
+fn phases_in(text: &str) -> Vec<&'static str> {
+    FORWARDED_PHASES
+        .into_iter()
+        .filter(|phase| {
+            text.lines()
+                .filter_map(first_token)
+                .any(|t| t.trim_start_matches('-') == *phase)
+        })
+        .collect()
+}
+
+fn wrapper_content(module_args: &[String], target: &str, phases: &[&str]) -> String {
+    let forwarded: String = phases
+        .iter()
+        .map(|phase| format!("{phase} include {target}\n"))
+        .collect();
     format!(
-        "{WRAPPER_HEADER} {target}\n{}\nauth substack {target}\n{}\n",
+        "{WRAPPER_HEADER} {target}\n{}\nauth substack {target}\n{}\n{forwarded}",
         our_line(module_args),
         capture_line(module_args)
     )
 }
 
 fn wrapped_target(content: &str) -> Option<&str> {
-    let lines: Vec<&str> = content.lines().filter(|l| first_token(l).is_some()).collect();
-    let include = match lines.as_slice() {
-        [ours, include] if is_our_line(ours) => include,
-        [ours, include, capture] if is_our_line(ours) && is_capture_line(capture) => include,
+    let mut lines = content.lines().filter(|l| first_token(l).is_some());
+    if !is_our_line(lines.next()?) {
+        return None;
+    }
+    let target = match lines.next()?.split_whitespace().collect::<Vec<_>>()[..] {
+        ["auth", "include" | "substack", target] => target,
         _ => return None,
     };
-    match include.split_whitespace().collect::<Vec<_>>()[..] {
-        ["auth", "include" | "substack", target] => Some(target),
-        _ => None,
+    for line in lines.filter(|l| !is_capture_line(l)) {
+        match line.split_whitespace().collect::<Vec<_>>()[..] {
+            [phase, "include", t] if FORWARDED_PHASES.contains(&phase) && t == target => {}
+            _ => return None,
+        }
     }
+    Some(target)
 }
 
 fn wrap_symlink(
@@ -667,9 +689,10 @@ fn wrap_symlink(
     let target_path = resolve(dirs, target);
     let meta = fs::metadata(&target_path)
         .map_err(|e| format!("cannot read {}: {e}", target_path.display()))?;
+    let phases = phases_in(&read_text(&target_path)?);
     write_atomic(
         &dirs.etc.join(name),
-        wrapper_content(module_args, target).as_bytes(),
+        wrapper_content(module_args, target, &phases).as_bytes(),
         meta.mode(),
         Some((meta.uid(), meta.gid())),
     )

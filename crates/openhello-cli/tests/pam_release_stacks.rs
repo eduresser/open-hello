@@ -15,6 +15,7 @@ const PAM_AUTH_ERR: &str = "7";
 struct Scenario {
     prompts: Vec<String>,
     auth: Option<String>,
+    acct: Option<String>,
     setcred: Option<String>,
     log: Vec<String>,
 }
@@ -119,6 +120,8 @@ fn parse(output: &str) -> HashMap<String, Scenario> {
                 scenario.prompts.push(prompt.to_string());
             } else if let Some(rc) = line.strip_prefix("AUTH ") {
                 scenario.auth = Some(rc.to_string());
+            } else if let Some(rc) = line.strip_prefix("ACCT ") {
+                scenario.acct = Some(rc.to_string());
             } else if let Some(rc) = line.strip_prefix("SETCRED ") {
                 scenario.setcred = Some(rc.to_string());
             } else if let Some(entry) = line.strip_prefix("LOG ") {
@@ -157,6 +160,9 @@ fn release_problems(distro: &str, name: &str, s: &Scenario) -> Vec<String> {
             "{distro} {name}: not granted (pam_authenticate = {:?})",
             s.auth
         ));
+    }
+    if s.acct.as_deref() != Some(PAM_SUCCESS) {
+        problems.push(format!("{distro} {name}: account phase = {:?}", s.acct));
     }
     if !s.prompts.is_empty() {
         problems.push(format!("{distro} {name}: prompted {:?}", s.prompts));

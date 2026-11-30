@@ -494,8 +494,8 @@ fn enable_without_services_handles_the_auth_include_layouts() {
     }
 }
 
-const FEDORA_SYSTEM_AUTH: &str = "auth required pam_env.so\nauth sufficient pam_fprintd.so\nauth sufficient pam_unix.so nullok\nauth required pam_deny.so\n";
-const FEDORA_PASSWORD_AUTH: &str = "auth required pam_env.so\nauth sufficient pam_unix.so nullok\nauth required pam_deny.so\n";
+const FEDORA_SYSTEM_AUTH: &str = "auth required pam_env.so\nauth sufficient pam_fprintd.so\nauth sufficient pam_unix.so nullok\nauth required pam_deny.so\n\naccount required pam_unix.so\npassword sufficient pam_unix.so yescrypt shadow nullok use_authtok\n-session optional pam_systemd.so\nsession required pam_unix.so\n";
+const FEDORA_PASSWORD_AUTH: &str = "auth required pam_env.so\nauth sufficient pam_unix.so nullok\nauth required pam_deny.so\naccount required pam_unix.so\nsession required pam_unix.so\n";
 const FEDORA_FINGERPRINT_AUTH: &str = "auth [success=done default=bad] pam_fprintd.so\nauth required pam_deny.so\n";
 
 fn fedora_authselect() -> Tree {
@@ -528,10 +528,14 @@ fn authselect_symlinks_become_wrappers_for_every_shared_stack_and_disable_restor
     let (result, out) = tree.pam(&["enable"]);
     result.unwrap();
     assert_eq!(out.matches("enabled through a wrapper").count(), 2, "{out}");
-    for name in ["system-auth", "password-auth"] {
+    let forwarded = [("system-auth", &["account", "password", "session"][..]), ("password-auth", &["account", "session"][..])];
+    for (name, phases) in forwarded {
         assert_eq!(link_of(&tree, name), None, "{out}");
+        let target = format!("/etc/authselect/{name}");
+        let mut expected = vec![OUR_LINE.to_string(), format!("auth substack {target}"), CAPTURE_LINE.to_string()];
+        expected.extend(phases.iter().map(|phase| format!("{phase} include {target}")));
         let rules: Vec<String> = tree.read(name).lines().filter(|l| !l.starts_with('#')).map(String::from).collect();
-        assert_eq!(rules, [OUR_LINE.to_string(), format!("auth substack /etc/authselect/{name}"), CAPTURE_LINE.to_string()]);
+        assert_eq!(rules, expected);
     }
     assert_eq!(link_of(&tree, "fingerprint-auth"), Some(PathBuf::from("/etc/authselect/fingerprint-auth")));
     assert_eq!(tree.read("config-util"), "auth include system-auth\n");
