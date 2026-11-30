@@ -12,6 +12,7 @@ env:
 
 jobs:
   build:
+    if: startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
     # Oldest glibc among supported distros (AlmaLinux/RHEL 9, 2.34): binaries built here also run on every newer one.
     container: almalinux:9
@@ -19,7 +20,7 @@ jobs:
       - name: Install build tools
         run: |
           dnf install -y --setopt=install_weak_deps=False \
-            gcc git pkgconf-pkg-config fontconfig-devel freetype-devel pam binutils tar gzip findutils
+            gcc git pkgconf-pkg-config fontconfig-devel freetype-devel pam binutils tar gzip findutils unzip
           curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           dnf install -y "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm-${NFPM_VERSION}-1.x86_64.rpm"
