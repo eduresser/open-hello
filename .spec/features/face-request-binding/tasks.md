@@ -26,7 +26,7 @@
 - Notes: settles ASM-033 on the fixture stacks first; `pam upgrade` migrates existing installs.
 - Effort: high
 
-## T-093 — PAM: hand-over failure returns ignore [pending]
+## T-093 — PAM: hand-over failure returns ignore [done]
 - Refs: US-031, AC-107
 - Files: crates/openhello-pam/src/lib.rs, crates/openhello-pam/src/challenge.rs, crates/openhello-keyd/src/token_socket.rs, crates/openhello-auth-proto/src/lib.rs, crates/openhello-keyd/tests/token_release.rs
 - Notes: keyd says explicitly "secret withheld" vs "no secret".
