@@ -20,7 +20,7 @@
 - Notes: replace DENIED_SERVICES with an allow list in the root-owned config; default list depends on Q-008. No per-DE code: the list is data.
 - Effort: medium
 
-## T-092 — pam enable: face line after faillock, jump over the password module only [pending]
+## T-092 — pam enable: face line after faillock, jump over the password module only [done]
 - Refs: US-031, AC-105, AC-106
 - Files: crates/openhello-cli/src/pam_enable.rs, crates/openhello-cli/tests/pam_enable.rs, crates/openhello-cli/tests/pam_release_stacks.rs, tests/fixtures/pam-stacks/README.md
 - Notes: settles ASM-033 on the fixture stacks first; `pam upgrade` migrates existing installs.
