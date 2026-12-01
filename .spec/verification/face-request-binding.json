@@ -1,11 +1,122 @@
 {
   "feature": "face-request-binding",
-  "timestamp": "2026-12-01T21:34:38.758Z",
-  "gitRev": "c4f3505",
+  "timestamp": "2026-12-01T23:59:22.022Z",
+  "gitRev": "eaa51bc",
   "command": "cargo test",
   "reporter": "exitcode",
-  "exitCode": 101,
+  "exitCode": 0,
   "testsParsed": 0,
-  "results": {},
+  "results": {
+    "AC-096": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-097": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-098": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-099": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-100": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-101": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-102": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-103": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-104": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-105": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-106": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-107": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-108": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-109": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-110": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-111": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-112": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-113": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-114": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-115": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-116": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-159": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    }
+  },
   "principles": {}
 }

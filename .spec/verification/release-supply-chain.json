@@ -1,0 +1,11 @@
+{
+  "feature": "release-supply-chain",
+  "timestamp": "2026-12-01T23:59:22.022Z",
+  "gitRev": "eaa51bc",
+  "command": "cargo test",
+  "reporter": "exitcode",
+  "exitCode": 0,
+  "testsParsed": 0,
+  "results": {},
+  "principles": {}
+}
