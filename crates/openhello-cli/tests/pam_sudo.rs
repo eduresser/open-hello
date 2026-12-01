@@ -1290,6 +1290,7 @@ fn a_local_interactive_service_authenticates_a_face_without_privilege_and_falls_
 }
 
 // @covers:AC-028-pam-path
+// @spec:AC-098
 #[test]
 fn the_common_stack_placement_acts_on_local_services_and_ignores_the_denylist_remote_and_root() {
     let rig = rig();
@@ -1362,6 +1363,64 @@ fn the_common_stack_placement_acts_on_local_services_and_ignores_the_denylist_re
                 outcome.elapsed
             );
         }
+    });
+}
+
+const OTHER_ACCOUNT: &str = "nobody";
+
+// @spec:AC-096
+#[test]
+fn another_user_asking_for_my_account_gets_a_password_prompt() {
+    let rig = rig();
+    with_fixture(&rig, |fixture| {
+        let services = services(&rig, fixture);
+
+        let outcome = scenario(
+            &rig,
+            fixture,
+            &services,
+            Stack {
+                user: Some(OTHER_ACCOUNT),
+                ..Stack::common(Verify::Matches, SERVICE)
+            },
+        );
+
+        assert!(!outcome.granted());
+        assert_eq!(outcome.reached, ["authtok=unset"]);
+        assert_eq!(
+            outcome.verify_calls, 0,
+            "the camera must not turn on for another user's account"
+        );
+        assert!(outcome.showed_no_message());
+        assert!(outcome.elapsed < WITHIN_BUDGET, "{:?}", outcome.elapsed);
+    });
+}
+
+// @spec:AC-097
+#[test]
+fn a_polkit_prompt_answered_for_another_identity_does_not_use_the_face() {
+    let rig = rig();
+    with_fixture(&rig, |fixture| {
+        let services = services(&rig, fixture);
+
+        let outcome = scenario(
+            &rig,
+            fixture,
+            &services,
+            Stack {
+                user: Some(OTHER_ACCOUNT),
+                ..Stack::common(Verify::Matches, "polkit-1")
+            },
+        );
+
+        assert!(!outcome.granted());
+        assert_eq!(outcome.reached, ["authtok=unset"]);
+        assert_eq!(
+            outcome.verify_calls, 0,
+            "a polkit prompt answered for another identity must not turn on the camera"
+        );
+        assert!(outcome.showed_no_message());
+        assert!(outcome.elapsed < WITHIN_BUDGET, "{:?}", outcome.elapsed);
     });
 }
 

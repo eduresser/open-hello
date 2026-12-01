@@ -9,6 +9,7 @@ const DISPLAY_VARS: [&str; 4] = [
 const GRAPHICAL_SESSION_TYPES: [&str; 3] = ["wayland", "x11", "mir"];
 const SESSION_DIR: &str = "/run/systemd/sessions";
 const USER_DIR: &str = "/run/systemd/users";
+const ROOT_UID: u32 = 0;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Locality {
@@ -95,12 +96,39 @@ pub fn requester_cgroup(own: Option<String>, peer: impl FnOnce() -> Option<Strin
 }
 
 pub fn socket_peer_pid(fd: i32) -> Option<i32> {
+    peer_credentials(fd).map(|c| c.pid)
+}
+
+pub fn socket_peer_uid(fd: i32) -> Option<u32> {
+    peer_credentials(fd).map(|c| c.uid)
+}
+
+fn peer_credentials(fd: i32) -> Option<libc::ucred> {
     let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
     let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     let rc = unsafe {
         libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut credentials as *mut libc::ucred).cast(), &mut length)
     };
-    (rc == 0 && credentials.pid > 0).then_some(credentials.pid)
+    (rc == 0 && credentials.pid > 0).then_some(credentials)
+}
+
+// Setuid (sudo): ruid is the invoker. Unprivileged (interactive service): ruid==euid, trust it.
+// Fully root (polkit-agent-helper-1, socket-activated): identify the peer on stdin, if any.
+pub fn requester_uid(ruid: u32, euid: u32, stdin_peer: impl FnOnce() -> Option<u32>) -> Option<u32> {
+    if ruid != euid || euid != ROOT_UID {
+        Some(ruid)
+    } else {
+        stdin_peer()
+    }
+}
+
+// No peer on stdin means a root-run sign-in service (locker, login manager) speaking for its own
+// session owner (AC-099): nothing to bind against, so the request is not refused on this basis.
+pub fn same_account(requester: Option<u32>, target: u32) -> bool {
+    match requester {
+        Some(uid) if uid != ROOT_UID => uid == target,
+        _ => true,
+    }
 }
 
 fn local_greeter_present(probes: &Probes) -> bool {
@@ -502,8 +530,51 @@ mod tests {
         use std::os::fd::AsRawFd;
         let (left, _right) = std::os::unix::net::UnixStream::pair().unwrap();
         assert_eq!(socket_peer_pid(left.as_raw_fd()), Some(std::process::id() as i32));
+        assert_eq!(socket_peer_uid(left.as_raw_fd()), Some(unsafe { libc::getuid() }));
         let file = std::fs::File::open("/dev/null").unwrap();
         assert_eq!(socket_peer_pid(file.as_raw_fd()), None);
         assert_eq!(socket_peer_pid(-1), None);
+    }
+
+    // @covers:AC-096-requester-resolution
+    #[test]
+    fn a_setuid_caller_is_identified_by_its_real_uid_without_consulting_the_peer() {
+        assert_eq!(
+            requester_uid(1000, 0, || panic!("setuid never needs the peer")),
+            Some(1000)
+        );
+    }
+
+    // @covers:AC-098-requester-resolution
+    #[test]
+    fn an_unprivileged_caller_is_identified_by_its_own_uid() {
+        assert_eq!(
+            requester_uid(1000, 1000, || panic!("unprivileged never needs the peer")),
+            Some(1000)
+        );
+    }
+
+    // @spec:AC-099
+    #[test]
+    fn a_fully_root_caller_with_no_stdin_peer_resolves_to_no_requester_and_is_not_bound() {
+        assert_eq!(requester_uid(0, 0, || None), None);
+        assert!(same_account(None, 1000));
+    }
+
+    #[test]
+    fn a_fully_root_caller_with_a_stdin_peer_is_identified_by_that_peer() {
+        assert_eq!(requester_uid(0, 0, || Some(2000)), Some(2000));
+    }
+
+    // @covers:AC-096-same-account
+    #[test]
+    fn same_account_rejects_a_non_root_requester_for_a_different_target() {
+        assert!(!same_account(Some(1000), 1001));
+        assert!(same_account(Some(1000), 1000));
+    }
+
+    #[test]
+    fn same_account_treats_a_root_requester_like_no_requester() {
+        assert!(same_account(Some(0), 1000));
     }
 }

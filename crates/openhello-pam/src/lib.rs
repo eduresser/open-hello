@@ -239,7 +239,16 @@ unsafe fn local_target(pamh: *mut c_void, args: &[String]) -> Result<(u32, Strin
     if uid == ROOT_UID {
         return Err(ignore(Reason::NoCredentialFile));
     }
+    if !session::same_account(requester_uid(), uid) {
+        return Err(ignore(Reason::NotLocal));
+    }
     Ok((uid, service))
+}
+
+unsafe fn requester_uid() -> Option<u32> {
+    session::requester_uid(libc::getuid(), libc::geteuid(), || {
+        session::socket_peer_uid(libc::STDIN_FILENO)
+    })
 }
 
 fn module_settings(args: &[String]) -> Result<Settings, ()> {
