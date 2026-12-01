@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -64,6 +65,7 @@ struct Request {
 }
 
 struct Dirs {
+    root: PathBuf,
     etc: PathBuf,
     vendor: PathBuf,
 }
@@ -152,6 +154,7 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), PamFailure> {
     let dirs = Dirs {
         etc: root.join("etc/pam.d"),
         vendor: root.join("usr/lib/pam.d"),
+        root,
     };
     if request.action != Action::Status && !injected && unsafe { libc::geteuid() } != 0 {
         return Err(failed("changing /etc/pam.d requires root; run with sudo"));
@@ -444,21 +447,89 @@ fn has_auth_line(text: &str) -> bool {
 }
 
 fn read_service(dirs: &Dirs, name: &str) -> Option<String> {
-    fs::read_to_string(dirs.etc.join(name))
+    let path = dirs.etc.join(name);
+    let path = match fs::read_link(&path) {
+        Ok(target) => resolve(dirs, target.to_str()?),
+        Err(_) => path,
+    };
+    fs::read_to_string(path)
         .or_else(|_| fs::read_to_string(dirs.vendor.join(name)))
         .ok()
+}
+
+fn resolve(dirs: &Dirs, target: &str) -> PathBuf {
+    match target.strip_prefix('/') {
+        Some(absolute) => dirs.root.join(absolute),
+        None => dirs.etc.join(target),
+    }
+}
+
+fn included_stacks(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .filter_map(include_target)
+        .filter(|name| !name.contains('/'))
 }
 
 fn discover_common_stack(dirs: &Dirs) -> Result<String, String> {
     let sudo = read_service(dirs, "sudo").ok_or_else(|| {
         "no PAM service file for `sudo`, so the common auth stack cannot be discovered".to_string()
     })?;
-    sudo.lines()
-        .filter_map(include_target)
-        .filter(|name| !name.contains('/'))
+    let found = included_stacks(&sudo)
         .find(|name| read_service(dirs, name).is_some_and(|t| has_auth_line(&t)))
-        .map(str::to_string)
-        .ok_or_else(|| "sudo includes no common auth stack (no `@include X` or `auth include X` pointing to a file with `auth` lines)".to_string())
+        .map(str::to_string);
+    found.ok_or_else(|| "sudo includes no common auth stack (no `@include X` or `auth include X` pointing to a file with `auth` lines)".to_string())
+}
+
+fn discover_common_stacks(dirs: &Dirs) -> Result<Vec<String>, String> {
+    let from_sudo = discover_common_stack(dirs)?;
+    let mut names = list_names(&dirs.etc).unwrap_or_default();
+    names.extend(list_names(&dirs.vendor).unwrap_or_default());
+    names.retain(|n| !n.ends_with(BACKUP_SUFFIX) && !n.starts_with('.'));
+    let texts: BTreeMap<String, String> = names
+        .into_iter()
+        .filter_map(|n| read_service(dirs, &n).map(|t| (n, t)))
+        .collect();
+    let mut includers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (name, text) in &texts {
+        for stack in included_stacks(text) {
+            includers.entry(stack).or_default().insert(name);
+        }
+    }
+    let shared: Vec<&str> = includers
+        .into_iter()
+        .filter(|(stack, by)| by.len() > 1 && texts.get(*stack).is_some_and(|t| has_auth_line(t)))
+        .map(|(stack, _)| stack)
+        .collect();
+    let mut stacks = vec![from_sudo];
+    for &candidate in &shared {
+        let wraps_another = shared
+            .iter()
+            .copied()
+            .chain(stacks.iter().map(String::as_str))
+            .any(|other| other != candidate && reaches(&texts, candidate, other));
+        let chosen = stacks.iter().any(|s| s == candidate || reaches(&texts, s, candidate));
+        if !wraps_another && !chosen {
+            stacks.push(candidate.to_string());
+        }
+    }
+    Ok(stacks)
+}
+
+fn reaches(texts: &BTreeMap<String, String>, from: &str, to: &str) -> bool {
+    let mut pending = vec![from];
+    let mut seen = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if !seen.insert(name) {
+            continue;
+        }
+        for next in texts.get(name).map(|t| included_stacks(t)).into_iter().flatten() {
+            if next == to {
+                return true;
+            }
+            pending.push(next);
+        }
+    }
+    false
 }
 
 fn enable_common(
@@ -467,44 +538,64 @@ fn enable_common(
     say: &mut dyn FnMut(String),
 ) -> Result<(), String> {
     let with_fallback = |e: String| format!("{e}\n{FALLBACK}");
-    let name = discover_common_stack(dirs).map_err(with_fallback)?;
-    if let Some(target) = sibling_symlink_target(dirs, &name) {
-        wrap_symlink(dirs, &name, &target, module_args)?;
+    let stacks = discover_common_stacks(dirs).map_err(with_fallback)?;
+    let problems: Vec<String> = stacks
+        .iter()
+        .filter_map(|name| enable_stack(dirs, name, module_args, say).err())
+        .collect();
+    if !problems.is_empty() {
+        return Err(with_fallback(problems.join("\n")));
+    }
+    remove_other_service_lines(dirs, &stacks, say)
+}
+
+fn enable_stack(
+    dirs: &Dirs,
+    name: &str,
+    module_args: &[String],
+    say: &mut dyn FnMut(String),
+) -> Result<(), String> {
+    if let Some(target) = link_target(dirs, name) {
+        wrap_symlink(dirs, name, &target, module_args)?;
         say(format!(
             "{name}: enabled through a wrapper that includes {target}, which your PAM tool keeps managing"
         ));
-        return remove_other_service_lines(dirs, &name, say);
+        return Ok(());
     }
-    let path = materialize(dirs, &name).map_err(with_fallback)?;
+    let path = materialize(dirs, name)?;
     let content = read_text(&path)?;
     let first = content.lines().any(is_our_line);
     let capture = content.lines().any(is_capture_line);
     if first && capture {
         say(format!("{name}: already enabled in {}", path.display()));
-    } else {
-        let mut updated = content;
-        if !first {
-            updated = insert_before(&updated, &our_line(module_args), &["auth", "-auth"]);
-        }
-        if !capture {
-            updated = insert_after_last_auth(&updated, &capture_line(module_args));
-        }
-        rewrite(&path, &name, &updated)?;
-        say(if first {
-            format!("{name}: added the capture line in {}", path.display())
-        } else {
-            format!("{name}: enabled in {}", path.display())
-        });
+        return Ok(());
     }
-    remove_other_service_lines(dirs, &name, say)
+    let mut updated = content;
+    if !first {
+        updated = insert_before(&updated, &our_line(module_args), &["auth", "-auth"]);
+    }
+    if !capture {
+        updated = insert_after_last_auth(&updated, &capture_line(module_args));
+    }
+    rewrite(&path, name, &updated)?;
+    say(if first {
+        format!("{name}: added the capture line in {}", path.display())
+    } else {
+        format!("{name}: enabled in {}", path.display())
+    });
+    Ok(())
 }
 
 fn upgrade_common(dirs: &Dirs, say: &mut dyn FnMut(String)) -> Result<(), String> {
-    let Ok(name) = discover_common_stack(dirs) else {
+    let Ok(stacks) = discover_common_stacks(dirs) else {
         say("common stack: not found, nothing to upgrade".to_string());
         return Ok(());
     };
-    let path = dirs.etc.join(&name);
+    stacks.iter().try_for_each(|name| upgrade_stack(dirs, name, say))
+}
+
+fn upgrade_stack(dirs: &Dirs, name: &str, say: &mut dyn FnMut(String)) -> Result<(), String> {
+    let path = dirs.etc.join(name);
     let content = is_regular(&path)
         .then(|| fs::read_to_string(&path).ok())
         .flatten()
@@ -520,7 +611,7 @@ fn upgrade_common(dirs: &Dirs, say: &mut dyn FnMut(String)) -> Result<(), String
     let args: Vec<String> = first.split_whitespace().skip(3).map(str::to_string).collect();
     rewrite(
         &path,
-        &name,
+        name,
         &insert_after_last_auth(&content, &capture_line(&args)),
     )?;
     say(format!("{name}: added the capture line in {}", path.display()));
@@ -529,42 +620,64 @@ fn upgrade_common(dirs: &Dirs, say: &mut dyn FnMut(String)) -> Result<(), String
 
 fn remove_other_service_lines(
     dirs: &Dirs,
-    common: &str,
+    common: &[String],
     say: &mut dyn FnMut(String),
 ) -> Result<(), String> {
     for service in editable_names(dirs)? {
-        if service != common {
+        if !common.contains(&service) {
             remove_service_lines(dirs, &service, say)?;
         }
     }
     Ok(())
 }
 
-fn sibling_symlink_target(dirs: &Dirs, name: &str) -> Option<String> {
+fn link_target(dirs: &Dirs, name: &str) -> Option<String> {
     let target = fs::read_link(dirs.etc.join(name)).ok()?;
     let target = target.to_str()?;
-    (!target.contains('/') && is_regular(&dirs.etc.join(target))).then(|| target.to_string())
+    is_regular(&resolve(dirs, target)).then(|| target.to_string())
 }
 
-fn wrapper_content(module_args: &[String], target: &str) -> String {
+const FORWARDED_PHASES: [&str; 3] = ["account", "password", "session"];
+
+fn phases_in(text: &str) -> Vec<&'static str> {
+    FORWARDED_PHASES
+        .into_iter()
+        .filter(|phase| {
+            text.lines()
+                .filter_map(first_token)
+                .any(|t| t.trim_start_matches('-') == *phase)
+        })
+        .collect()
+}
+
+fn wrapper_content(module_args: &[String], target: &str, phases: &[&str]) -> String {
+    let forwarded: String = phases
+        .iter()
+        .map(|phase| format!("{phase} include {target}\n"))
+        .collect();
     format!(
-        "{WRAPPER_HEADER} {target}\n{}\nauth include {target}\n{}\n",
+        "{WRAPPER_HEADER} {target}\n{}\nauth substack {target}\n{}\n{forwarded}",
         our_line(module_args),
         capture_line(module_args)
     )
 }
 
 fn wrapped_target(content: &str) -> Option<&str> {
-    let lines: Vec<&str> = content.lines().filter(|l| first_token(l).is_some()).collect();
-    let include = match lines.as_slice() {
-        [ours, include] if is_our_line(ours) => include,
-        [ours, include, capture] if is_our_line(ours) && is_capture_line(capture) => include,
+    let mut lines = content.lines().filter(|l| first_token(l).is_some());
+    if !is_our_line(lines.next()?) {
+        return None;
+    }
+    let target = match lines.next()?.split_whitespace().collect::<Vec<_>>()[..] {
+        ["auth", "include" | "substack", target] => target,
         _ => return None,
     };
-    match include.split_whitespace().collect::<Vec<_>>()[..] {
-        ["auth", "include", target] if !target.contains('/') => Some(target),
-        _ => None,
+    for line in lines.filter(|l| !is_capture_line(l)) {
+        match line.split_whitespace().collect::<Vec<_>>()[..] {
+            [phase, "include", t] if FORWARDED_PHASES.contains(&phase) && t == target => {}
+            _ => return None,
+        }
     }
+    Some(target)
 }
 
 fn wrap_symlink(
@@ -573,12 +686,13 @@ fn wrap_symlink(
     target: &str,
     module_args: &[String],
 ) -> Result<(), String> {
-    let target_path = dirs.etc.join(target);
+    let target_path = resolve(dirs, target);
     let meta = fs::metadata(&target_path)
         .map_err(|e| format!("cannot read {}: {e}", target_path.display()))?;
+    let phases = phases_in(&read_text(&target_path)?);
     write_atomic(
         &dirs.etc.join(name),
-        wrapper_content(module_args, target).as_bytes(),
+        wrapper_content(module_args, target, &phases).as_bytes(),
         meta.mode(),
         Some((meta.uid(), meta.gid())),
     )
@@ -600,7 +714,7 @@ fn unwrap_if_wrapper(dirs: &Dirs, name: &str, content: &str) -> Result<Option<St
     let Some(target) = wrapped_target(content) else {
         return Ok(None);
     };
-    if !is_regular(&dirs.etc.join(target)) {
+    if !is_regular(&resolve(dirs, target)) {
         return Ok(None);
     }
     restore_symlink(dirs, name, target)?;
@@ -697,29 +811,34 @@ fn disable_everywhere(dirs: &Dirs, say: &mut dyn FnMut(String)) -> Result<(), St
 }
 
 fn report_common_stack(dirs: &Dirs, say: &mut dyn FnMut(String)) {
-    match discover_common_stack(dirs) {
-        Ok(name) => {
-            let path = dirs.etc.join(&name);
-            let text = read_service(dirs, &name).unwrap_or_default();
-            let capture = if text.lines().any(is_capture_line) {
-                "capture line present"
-            } else {
-                "capture line absent"
-            };
-            let state = match fs::symlink_metadata(&path) {
-                Ok(m) if m.file_type().is_symlink() => "symlink (not editable)".to_string(),
-                Ok(_) if text.lines().any(is_our_line) => format!("line present, {capture}"),
-                _ => format!("line absent, {capture}"),
-            };
-            say(format!("common stack: {name}, {state}"));
-        }
+    match discover_common_stacks(dirs) {
+        Ok(stacks) => stacks.iter().for_each(|name| report_stack(dirs, name, say)),
         Err(reason) => say(format!("common stack: not found ({reason})")),
     }
 }
 
+fn report_stack(dirs: &Dirs, name: &str, say: &mut dyn FnMut(String)) {
+    let path = dirs.etc.join(name);
+    let text = read_service(dirs, name).unwrap_or_default();
+    let capture = if text.lines().any(is_capture_line) {
+        "capture line present"
+    } else {
+        "capture line absent"
+    };
+    let state = match fs::symlink_metadata(&path) {
+        Ok(m) if m.file_type().is_symlink() => match link_target(dirs, name) {
+            Some(target) => format!("symlink to {target}, wrapped on enable"),
+            None => "symlink (not editable)".to_string(),
+        },
+        Ok(_) if text.lines().any(is_our_line) => format!("line present, {capture}"),
+        _ => format!("line absent, {capture}"),
+    };
+    say(format!("common stack: {name}, {state}"));
+}
+
 fn status(dirs: &Dirs, say: &mut dyn FnMut(String)) -> Result<(), String> {
     report_common_stack(dirs, say);
-    let common = discover_common_stack(dirs).ok();
+    let common = discover_common_stacks(dirs).unwrap_or_default();
     let mut names = list_names(&dirs.etc)?;
     names.sort();
     for name in names {
@@ -733,7 +852,7 @@ fn status(dirs: &Dirs, say: &mut dyn FnMut(String)) -> Result<(), String> {
             },
             _ => continue,
         };
-        let note = if state == "enabled" && common.as_deref() != Some(name.as_str()) {
+        let note = if state == "enabled" && !common.contains(&name) {
             " (per-service line)"
         } else {
             ""

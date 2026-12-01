@@ -494,21 +494,74 @@ fn enable_without_services_handles_the_auth_include_layouts() {
     }
 }
 
+const FEDORA_SYSTEM_AUTH: &str = "auth required pam_env.so\nauth sufficient pam_fprintd.so\nauth sufficient pam_unix.so nullok\nauth required pam_deny.so\n\naccount required pam_unix.so\npassword sufficient pam_unix.so yescrypt shadow nullok use_authtok\n-session optional pam_systemd.so\nsession required pam_unix.so\n";
+const FEDORA_PASSWORD_AUTH: &str = "auth required pam_env.so\nauth sufficient pam_unix.so nullok\nauth required pam_deny.so\naccount required pam_unix.so\nsession required pam_unix.so\n";
+const FEDORA_FINGERPRINT_AUTH: &str = "auth [success=done default=bad] pam_fprintd.so\nauth required pam_deny.so\n";
+
+fn fedora_authselect() -> Tree {
+    let tree = Tree::new();
+    let managed = tree.dir.path().join("etc/authselect");
+    fs::create_dir_all(&managed).unwrap();
+    for (name, content) in [
+        ("system-auth", FEDORA_SYSTEM_AUTH),
+        ("password-auth", FEDORA_PASSWORD_AUTH),
+        ("fingerprint-auth", FEDORA_FINGERPRINT_AUTH),
+    ] {
+        fs::write(managed.join(name), content).unwrap();
+        symlink(format!("/etc/authselect/{name}"), tree.etc(name)).unwrap();
+    }
+    tree.put("sudo", FEDORA_SUDO);
+    tree.put("su", "auth substack system-auth\n");
+    tree.put("config-util", "auth include system-auth\n");
+    tree.put("vpnc", "auth include config-util\n");
+    tree.put("vpnc-disconnect", "auth include config-util\n");
+    tree.put("gdm-password", "auth substack password-auth\nauth optional pam_gnome_keyring.so\n");
+    tree.put("sshd", "auth substack password-auth\n");
+    tree.put("gdm-fingerprint", "auth substack fingerprint-auth\n");
+    tree
+}
+
 // @covers:AC-027-pam-common-stack
 #[test]
-fn managed_common_stack_symlink_is_refused_with_the_fallback() {
-    let tree = Tree::new();
-    tree.put("sudo", DEBIAN_SUDO);
-    let managed = tree.dir.path().join("managed-common-auth");
-    fs::write(&managed, DEBIAN_COMMON_AUTH).unwrap();
-    symlink(&managed, tree.etc("common-auth")).unwrap();
-    let (result, _) = tree.pam(&["enable"]);
-    let message = result.unwrap_err();
-    assert!(message.contains("is a symlink"));
-    assert!(message.contains("openhello-cli pam enable <service>"));
-    assert_eq!(fs::read_to_string(&managed).unwrap(), DEBIAN_COMMON_AUTH);
-    assert!(!retired_services(&tree).exists());
-    assert!(!tree.etc("common-auth.openhello.bak").exists());
+fn authselect_symlinks_become_wrappers_for_every_shared_stack_and_disable_restores_them() {
+    let tree = fedora_authselect();
+    let (result, out) = tree.pam(&["enable"]);
+    result.unwrap();
+    assert_eq!(out.matches("enabled through a wrapper").count(), 2, "{out}");
+    let forwarded = [("system-auth", &["account", "password", "session"][..]), ("password-auth", &["account", "session"][..])];
+    for (name, phases) in forwarded {
+        assert_eq!(link_of(&tree, name), None, "{out}");
+        let target = format!("/etc/authselect/{name}");
+        let mut expected = vec![OUR_LINE.to_string(), format!("auth substack {target}"), CAPTURE_LINE.to_string()];
+        expected.extend(phases.iter().map(|phase| format!("{phase} include {target}")));
+        let rules: Vec<String> = tree.read(name).lines().filter(|l| !l.starts_with('#')).map(String::from).collect();
+        assert_eq!(rules, expected);
+    }
+    assert_eq!(link_of(&tree, "fingerprint-auth"), Some(PathBuf::from("/etc/authselect/fingerprint-auth")));
+    assert_eq!(tree.read("config-util"), "auth include system-auth\n");
+    let managed = tree.dir.path().join("etc/authselect");
+    assert_eq!(fs::read_to_string(managed.join("password-auth")).unwrap(), FEDORA_PASSWORD_AUTH);
+
+    let (_, status) = tree.pam(&["status"]);
+    assert!(status.contains("common stack: password-auth, line present, capture line present"), "{status}");
+
+    tree.pam(&["disable"]).0.unwrap();
+    for name in ["system-auth", "password-auth"] {
+        assert_eq!(link_of(&tree, name), Some(PathBuf::from(format!("/etc/authselect/{name}"))));
+    }
+}
+
+// @covers:AC-027-pam-common-stack
+#[test]
+fn a_shared_stack_that_includes_the_sudo_stack_is_not_enabled_twice() {
+    let tree = arch();
+    let system_login = "auth required pam_shells.so\nauth include system-auth\n";
+    tree.put("system-login", system_login);
+    tree.put("system-local-login", "auth include system-login\n");
+    tree.put("system-remote-login", "auth include system-login\n");
+    tree.pam(&["enable"]).0.unwrap();
+    assert_eq!(tree.read("system-login"), system_login);
+    assert!(tree.read("system-auth").contains(COMMON_LINE));
 }
 
 // @covers:AC-027-pam-common-stack
@@ -693,7 +746,7 @@ fn pam_config_symlink_becomes_a_wrapper_that_includes_the_generated_stack() {
     assert_eq!(link_of(&tree, "common-auth"), None);
     let wrapper = tree.read("common-auth");
     let rules: Vec<&str> = wrapper.lines().filter(|l| !l.starts_with('#')).collect();
-    assert_eq!(rules, [OUR_LINE, "auth include common-auth-pc", CAPTURE_LINE]);
+    assert_eq!(rules, [OUR_LINE, "auth substack common-auth-pc", CAPTURE_LINE]);
     assert!(wrapper.starts_with("# open-hello wrapper"), "{wrapper}");
     assert_eq!(tree.read("common-auth-pc"), TUMBLEWEED_COMMON_AUTH_PC);
     assert!(!tree.etc("sudo").exists());
@@ -737,7 +790,7 @@ fn a_wrapper_the_admin_extended_keeps_their_lines_on_disable() {
     assert_eq!(link_of(&tree, "common-auth"), None);
     let after = tree.read("common-auth");
     assert!(!after.contains(OUR_LINE), "{after}");
-    assert!(after.contains("auth include common-auth-pc\nauth optional pam_echo.so\n"), "{after}");
+    assert!(after.contains("auth substack common-auth-pc\nauth optional pam_echo.so\n"), "{after}");
 }
 
 // @covers:AC-027-pam-common-stack
@@ -801,7 +854,7 @@ fn enable_places_the_capture_line_after_the_last_auth_line_of_each_layout() {
     tree.pam(&["enable"]).0.unwrap();
     assert!(tree
         .read("common-auth")
-        .ends_with(&format!("auth include common-auth-pc\n{CAPTURE_LINE}\n")));
+        .ends_with(&format!("auth substack common-auth-pc\n{CAPTURE_LINE}\n")));
 }
 
 // @spec:AC-082
