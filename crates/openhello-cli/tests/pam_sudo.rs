@@ -228,7 +228,7 @@ struct FakeBiometrics;
 
 #[zbus::interface(name = "io.openhello.Biometrics1")]
 impl FakeBiometrics {
-    async fn verify_for_sign_in(&self, uid: u32) -> Result<bool, FakeError> {
+    async fn verify_for_sign_in(&self, uid: u32, _challenge_digest: Vec<u8>) -> Result<bool, FakeError> {
         let (mode, socket) = {
             let mut guard = VERIFY.lock().unwrap_or_else(PoisonError::into_inner);
             let state = guard.as_mut().expect("verify state set by the test");
