@@ -303,6 +303,28 @@ impl Service {
         Err(fdo::Error::AuthFailed(format!("uid {} may not read the status of uid {target_uid}", caller.uid)))
     }
 
+    async fn authorize_own_uid_for(&self, conn: &Connection, header: &Header<'_>, target_uid: u32, action: &'static str) -> fdo::Result<()> {
+        let caller = resolve_caller(conn, header).await?;
+        if caller.uid == 0 || caller.uid == target_uid {
+            return Ok(());
+        }
+        self.logger.log(
+            Level::Warn,
+            "authorization-refused",
+            &[("action", Value::Label(action)), ("caller_uid", Value::Uid(caller.uid)), ("target_uid", Value::Uid(target_uid))],
+        );
+        Err(fdo::Error::AuthFailed(format!("uid {} may not run a face check for uid {target_uid}", caller.uid)))
+    }
+
+    async fn authorize_root_only(&self, conn: &Connection, header: &Header<'_>, action: &'static str) -> fdo::Result<()> {
+        let caller = resolve_caller(conn, header).await?;
+        if caller.uid == 0 {
+            return Ok(());
+        }
+        self.logger.log(Level::Warn, "authorization-refused", &[("action", Value::Label(action)), ("caller_uid", Value::Uid(caller.uid))]);
+        Err(fdo::Error::AuthFailed(format!("uid {} may not {action}", caller.uid)))
+    }
+
     async fn discard_when_owner_leaves(&self, conn: &Connection, header: &Header<'_>, handle: &str) {
         let Some(sender) = header.sender() else { return };
         let Ok(bus) = fdo::DBusProxy::new(conn).await else { return };
@@ -473,6 +495,7 @@ impl Service {
         #[zbus(connection)] conn: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> Result<bool, ServiceError> {
+        self.authorize_own_uid_for(conn, &header, uid, "run a face check").await?;
         self.verify_caller(uid, conn, &header).await
     }
 
@@ -482,6 +505,7 @@ impl Service {
         #[zbus(connection)] conn: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> Result<bool, ServiceError> {
+        self.authorize_own_uid_for(conn, &header, uid, "run a face check").await?;
         let process = caller_process(conn, &header).await;
         match process.and_then(|p| self.recent_decision(p, uid)) {
             Some(true) => {
@@ -511,6 +535,7 @@ impl Service {
         #[zbus(connection)] conn: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> Result<(bool, u32), ServiceError> {
+        self.authorize_root_only(conn, &header, "ask who is in front of the camera").await?;
         let watch = CallerWatch::start(conn, &header).await;
         let gone = watch.flag();
         let matched = self.with_core(move |core| core.identify_cancellable(&|| gone.load(Ordering::SeqCst))).await?;

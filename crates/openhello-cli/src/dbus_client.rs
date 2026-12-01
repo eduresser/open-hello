@@ -73,7 +73,22 @@ fn failure_cause(error_name: &str) -> Option<&'static str> {
     }
 }
 
+const AUTH_FAILED: &str = "org.freedesktop.DBus.Error.AuthFailed";
+
+fn root_only_cause(method: &str) -> Option<&'static str> {
+    match method {
+        "Identify" => Some("identify needs root: run `sudo openhello-cli identify`"),
+        "Verify" | "VerifyForSignIn" => Some("you may only check your own face: run without sudo, or as root with `sudo openhello-cli verify --uid <uid>`"),
+        _ => None,
+    }
+}
+
 fn describe_refusal(method: &str, error_name: &str, detail: Option<&str>) -> String {
+    if error_name == AUTH_FAILED {
+        if let Some(cause) = root_only_cause(method) {
+            return format!("{method} refused: {cause}");
+        }
+    }
     match failure_cause(error_name) {
         Some(cause) => format!("{method} failed: {cause}"),
         None => format!("{method} refused ({error_name}): {}", detail.unwrap_or("no detail")),
@@ -104,6 +119,21 @@ mod tests {
         assert!(say("io.openhello.Error.NoCamera").contains("no infrared camera"));
         assert!(say("io.openhello.Error.TpmUnavailable").contains("TPM is unavailable"));
         assert_eq!(say("org.freedesktop.DBus.Error.Failed"), "Verify refused (org.freedesktop.DBus.Error.Failed): detail");
+    }
+
+    // @spec:AC-108
+    // @spec:AC-109
+    #[test]
+    fn auth_failed_tells_the_caller_it_needs_root_or_its_own_uid() {
+        let verify = describe_refusal("Verify", AUTH_FAILED, Some("detail"));
+        assert!(verify.contains("only check your own face"), "{verify}");
+        assert!(!verify.contains("AuthFailed"), "{verify}");
+
+        let sign_in = describe_refusal("VerifyForSignIn", AUTH_FAILED, Some("detail"));
+        assert!(sign_in.contains("only check your own face"), "{sign_in}");
+
+        let identify = describe_refusal("Identify", AUTH_FAILED, Some("detail"));
+        assert!(identify.contains("sudo openhello-cli identify"), "{identify}");
     }
 
     fn memory_file(bytes: &[u8]) -> File {

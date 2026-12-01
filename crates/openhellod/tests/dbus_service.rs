@@ -163,24 +163,111 @@ fn proxy(conn: &zbus::blocking::Connection) -> zbus::blocking::Proxy<'_> {
     zbus::blocking::Proxy::new(conn, BUS_NAME, OBJECT_PATH, "io.openhello.Biometrics1").unwrap()
 }
 
+
 #[test]
-fn enroll_verify_identify_and_purge_work_end_to_end_over_dbus() {
+fn enroll_verify_and_purge_work_end_to_end_over_dbus() {
     let bus = PrivateBus::start();
     serve(&bus, Arc::new(AllowAll));
     let conn = client(&bus);
     let proxy = proxy(&conn);
+    let uid = my_uid();
 
-    let handle: String = proxy.call("EnrollBegin", &(1000u32,)).unwrap();
+    let handle: String = proxy.call("EnrollBegin", &(uid,)).unwrap();
     let (verdict, state, filled, required): (String, String, u32, u32) = proxy.call("EnrollCapture", &(handle.as_str(),)).unwrap();
     assert_eq!((verdict.as_str(), state.as_str(), filled, required), ("accepted", "complete", 6, 6));
     assert!(proxy.call::<_, _, bool>("EnrollCommit", &(handle.as_str(),)).unwrap());
 
-    assert!(proxy.call::<_, _, bool>("Verify", &(1000u32,)).unwrap());
-    assert!(!proxy.call::<_, _, bool>("Verify", &(1001u32,)).unwrap());
-    assert_eq!(proxy.call::<_, _, (bool, u32)>("Identify", &()).unwrap(), (true, 1000));
+    assert!(proxy.call::<_, _, bool>("Verify", &(uid,)).unwrap());
 
-    assert!(proxy.call::<_, _, bool>("Purge", &(1000u32,)).unwrap());
-    assert_eq!(proxy.call::<_, _, (bool, u32)>("Identify", &()).unwrap(), (false, 0));
+    assert!(proxy.call::<_, _, bool>("Purge", &(uid,)).unwrap());
+    assert!(!proxy.call::<_, _, bool>("Verify", &(uid,)).unwrap());
+}
+
+struct PanicIfTouched;
+
+impl SensorBackend for PanicIfTouched {
+    fn capture(&mut self) -> Result<CapturedFrame, DaemonError> {
+        panic!("a refused caller must never reach the camera");
+    }
+}
+
+impl EngineBackend for PanicIfTouched {
+    fn enroll_begin(&mut self, _: u64) -> Result<u64, DaemonError> {
+        panic!("a refused caller must never reach the engine");
+    }
+
+    fn enroll_submit(&mut self, _: u64, _: u64, _: &CapturedFrame) -> Result<EnrollProgress, DaemonError> {
+        panic!("a refused caller must never reach the engine");
+    }
+
+    fn enroll_commit(&mut self, _: u64) -> Result<Vec<u8>, DaemonError> {
+        panic!("a refused caller must never reach the engine");
+    }
+
+    fn enroll_discard(&mut self, _: u64) -> Result<(), DaemonError> {
+        panic!("a refused caller must never reach the engine");
+    }
+
+    fn auth_begin(&mut self, _: &[(u32, Vec<u8>)], _: f64, _: u32) -> Result<u64, DaemonError> {
+        panic!("a refused caller must never reach the engine");
+    }
+
+    fn auth_submit(&mut self, _: u64, _: &CapturedFrame) -> Result<AuthProgress, DaemonError> {
+        panic!("a refused caller must never reach the engine");
+    }
+
+    fn auth_end(&mut self, _: u64) -> Result<(), DaemonError> {
+        panic!("a refused caller must never reach the engine");
+    }
+}
+
+impl StorageBackend for PanicIfTouched {
+    fn put(&mut self, _: u32, _: &[u8]) -> Result<(), DaemonError> {
+        panic!("a refused caller must never reach storage");
+    }
+
+    fn get(&mut self, _: u32) -> Result<Vec<u8>, DaemonError> {
+        panic!("a refused caller must never reach storage");
+    }
+
+    fn list_uids(&mut self) -> Result<Vec<u32>, DaemonError> {
+        panic!("a refused caller must never reach storage");
+    }
+
+    fn purge(&mut self, _: u32) -> Result<(), DaemonError> {
+        panic!("a refused caller must never reach storage");
+    }
+}
+
+fn serve_untouchable(bus: &PrivateBus, authorizer: Arc<dyn Authorizer>) {
+    let core = Biometrics::new(Box::new(PanicIfTouched), Box::new(PanicIfTouched), Box::new(PanicIfTouched), DEFAULT_TARGET_FAR);
+    serve_core(bus, authorizer, core);
+}
+
+// @spec:AC-108
+#[test]
+fn another_user_cannot_verify_my_account_and_the_camera_stays_off() {
+    let bus = PrivateBus::start();
+    serve_untouchable(&bus, Arc::new(AllowAll));
+    let conn = client(&bus);
+    let other_uid = my_uid() + 1;
+
+    let error = proxy(&conn).call::<_, _, bool>("Verify", &(other_uid,)).unwrap_err();
+    assert!(error.to_string().contains("AuthFailed"), "{error}");
+
+    let error = proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(other_uid,)).unwrap_err();
+    assert!(error.to_string().contains("AuthFailed"), "{error}");
+}
+
+// @spec:AC-109
+#[test]
+fn only_root_can_identify_and_the_camera_stays_off_for_everyone_else() {
+    let bus = PrivateBus::start();
+    serve_untouchable(&bus, Arc::new(AllowAll));
+    let conn = client(&bus);
+
+    let error = proxy(&conn).call::<_, _, (bool, u32)>("Identify", &()).unwrap_err();
+    assert!(error.to_string().contains("AuthFailed"), "{error}");
 }
 
 #[test]
@@ -226,7 +313,7 @@ fn verify_error_name(sensor: Box<dyn SensorBackend>, storage: Box<dyn StorageBac
     let engine = Engine { begins: Arc::new(AtomicUsize::new(0)), candidates: Vec::new() };
     serve_core(&bus, Arc::new(AllowAll), Biometrics::new(sensor, Box::new(engine), storage, DEFAULT_TARGET_FAR));
     let conn = client(&bus);
-    let error = proxy(&conn).call::<_, _, bool>("Verify", &(1000u32,)).unwrap_err();
+    let error = proxy(&conn).call::<_, _, bool>("Verify", &(my_uid(),)).unwrap_err();
     match error {
         zbus::Error::MethodError(name, detail, _) => (name.to_string(), detail.unwrap_or_default()),
         other => panic!("expected a D-Bus method error, got {other}"),
@@ -235,7 +322,7 @@ fn verify_error_name(sensor: Box<dyn SensorBackend>, storage: Box<dyn StorageBac
 
 fn enrolled_storage() -> Box<dyn StorageBackend> {
     let mut storage = Storage::default();
-    storage.put(1000, b"secret-template-bytes").unwrap();
+    storage.put(my_uid(), b"secret-template-bytes").unwrap();
     Box::new(storage)
 }
 
@@ -940,17 +1027,25 @@ fn enrolled_service(bus: &PrivateBus) -> (zbus::blocking::Connection, Arc<Atomic
     let core = Biometrics::new(Box::new(CountingSensor(captures.clone())), Box::new(engine), Box::new(Storage::default()), DEFAULT_TARGET_FAR);
     serve_core(bus, Arc::new(AllowAll), core);
     let conn = client(bus);
-    let handle: String = proxy(&conn).call("EnrollBegin", &(1000u32,)).unwrap();
+    let handle: String = proxy(&conn).call("EnrollBegin", &(my_uid(),)).unwrap();
     proxy(&conn).call::<_, _, (String, String, u32, u32)>("EnrollCapture", &(handle.as_str(),)).unwrap();
     proxy(&conn).call::<_, _, bool>("EnrollCommit", &(handle.as_str(),)).unwrap();
     captures.store(0, Ordering::SeqCst);
     (conn, captures)
 }
 
+fn unenrolled_service(bus: &PrivateBus) -> (zbus::blocking::Connection, Arc<AtomicUsize>) {
+    let captures = Arc::new(AtomicUsize::new(0));
+    let engine = Engine { begins: Arc::default(), candidates: Vec::new() };
+    let core = Biometrics::new(Box::new(CountingSensor(captures.clone())), Box::new(engine), Box::new(Storage::default()), DEFAULT_TARGET_FAR);
+    serve_core(bus, Arc::new(AllowAll), core);
+    (client(bus), captures)
+}
+
 fn sign_in_from_another_process(bus: &PrivateBus) -> String {
     let out = Command::new("dbus-send")
         .arg(format!("--bus={}", bus.address))
-        .args(["--print-reply", "--dest=io.openhello.Biometrics1", "/io/openhello/Biometrics1", "io.openhello.Biometrics1.VerifyForSignIn", "uint32:1000"])
+        .args(["--print-reply", "--dest=io.openhello.Biometrics1", "/io/openhello/Biometrics1", "io.openhello.Biometrics1.VerifyForSignIn", &format!("uint32:{}", my_uid())])
         .output()
         .expect("dbus-send must be installed");
     format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
@@ -960,12 +1055,13 @@ fn sign_in_from_another_process(bus: &PrivateBus) -> String {
 fn a_sign_in_process_keeps_its_match_without_the_camera_and_others_get_their_own() {
     let bus = PrivateBus::start();
     let (conn, captures) = enrolled_service(&bus);
-    assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(1000u32,)).unwrap());
+    let uid = my_uid();
+    assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid,)).unwrap());
     let first = captures.load(Ordering::SeqCst);
     assert!(first > 0);
-    assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(1000u32,)).unwrap(), "a lock screen re-asking keeps its unlock");
+    assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid,)).unwrap(), "a lock screen re-asking keeps its unlock");
     let fresh = client(&bus);
-    assert!(proxy(&fresh).call::<_, _, bool>("VerifyForSignIn", &(1000u32,)).unwrap());
+    assert!(proxy(&fresh).call::<_, _, bool>("VerifyForSignIn", &(uid,)).unwrap());
     assert_eq!(captures.load(Ordering::SeqCst), first, "the camera stays off for the same process");
     assert!(sign_in_from_another_process(&bus).contains("boolean true"));
     assert!(captures.load(Ordering::SeqCst) > first, "another process is checked afresh");
@@ -974,22 +1070,26 @@ fn a_sign_in_process_keeps_its_match_without_the_camera_and_others_get_their_own
 #[test]
 fn a_refused_face_sends_that_process_to_the_password_without_the_camera() {
     let bus = PrivateBus::start();
-    let (conn, captures) = enrolled_service(&bus);
-    assert!(!proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(1001u32,)).unwrap());
+    let (conn, captures) = unenrolled_service(&bus);
+    let uid = my_uid();
+    assert!(!proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid,)).unwrap());
     let first = captures.load(Ordering::SeqCst);
-    let again = proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(1001u32,)).unwrap_err().to_string();
+    let again = proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid,)).unwrap_err().to_string();
     assert!(again.contains("io.openhello.Error.AlreadyDecided"), "{again}");
     assert_eq!(captures.load(Ordering::SeqCst), first);
 }
 
+// @spec:AC-108
 #[test]
-fn a_decision_belongs_to_the_user_it_was_made_for() {
+fn a_refused_cross_uid_sign_in_request_never_poisons_the_callers_own_decision() {
     let bus = PrivateBus::start();
     let (conn, captures) = enrolled_service(&bus);
-    assert!(!proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(1001u32,)).unwrap());
-    let first = captures.load(Ordering::SeqCst);
-    assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(1000u32,)).unwrap());
-    assert!(captures.load(Ordering::SeqCst) > first, "a refusal for one user never answers for another");
+    let other_uid = my_uid() + 1;
+    let refusal = proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(other_uid,)).unwrap_err().to_string();
+    assert!(refusal.contains("AuthFailed"), "{refusal}");
+    assert_eq!(captures.load(Ordering::SeqCst), 0, "a refused cross-uid request must never touch the camera");
+    assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(my_uid(),)).unwrap());
+    assert!(captures.load(Ordering::SeqCst) > 0, "the caller's own sign-in still reaches the camera");
 }
 
 #[test]
@@ -997,7 +1097,7 @@ fn the_window_test_button_keeps_verifying_as_often_as_asked() {
     let bus = PrivateBus::start();
     let (conn, captures) = enrolled_service(&bus);
     for round in 1..=3 {
-        assert!(proxy(&conn).call::<_, _, bool>("Verify", &(1000u32,)).unwrap());
+        assert!(proxy(&conn).call::<_, _, bool>("Verify", &(my_uid(),)).unwrap());
         assert!(captures.load(Ordering::SeqCst) >= round);
     }
 }

@@ -89,7 +89,7 @@ impl Outcome {
     }
 }
 
-pub const USAGE: &str = "usage: openhello-cli [--bus system|session] <enroll|verify|purge|provision> [--uid N] | identify";
+pub const USAGE: &str = "usage: openhello-cli [--bus system|session] <enroll|verify|purge|provision> [--uid N] | identify\nverify needs root to check a uid other than your own; identify always needs root (sudo openhello-cli identify)";
 
 pub fn parse_args(args: impl IntoIterator<Item = String>, current_uid: u32) -> Result<Invocation, String> {
     let mut bus = Bus::System;
