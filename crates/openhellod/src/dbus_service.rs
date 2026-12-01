@@ -21,8 +21,9 @@ use crate::sudo_policy::{SudoPolicy, SudoPolicyStore};
 pub const BUS_NAME: &str = "io.openhello.Biometrics1";
 pub const OBJECT_PATH: &str = "/io/openhello/Biometrics1";
 // Lock screens re-run PAM every second while shown and drop an earlier success on each new run, so one process
-// keeps its face decision for this window instead of looping the camera or losing the unlock.
-pub const SIGN_IN_COOLDOWN: Duration = Duration::from_secs(60);
+// keeps its face decision for this window instead of looping the camera or losing the unlock; the decision is
+// still consumed on its first reuse (AC-110), so the window only bounds how late that one reuse can land.
+pub const SIGN_IN_COOLDOWN: Duration = Duration::from_secs(10);
 
 type ProcessKey = (u32, u64);
 
@@ -163,6 +164,7 @@ pub struct Service {
     sudo: Arc<SudoPolicyStore>,
     polkit_admin: Arc<PolkitAdminStore>,
     sign_in_decisions: Arc<Mutex<HashMap<ProcessKey, Decision>>>,
+    sign_in_cooldown: Duration,
 }
 
 struct CallerWatch {
@@ -217,13 +219,27 @@ impl Service {
             sudo: Arc::new(SudoPolicyStore::system()),
             polkit_admin: Arc::new(PolkitAdminStore::system()),
             sign_in_decisions: Arc::default(),
+            sign_in_cooldown: SIGN_IN_COOLDOWN,
         }
+    }
+
+    pub fn with_sign_in_cooldown(mut self, cooldown: Duration) -> Self {
+        self.sign_in_cooldown = cooldown;
+        self
     }
 
     fn recent_decision(&self, process: ProcessKey, uid: u32) -> Option<bool> {
         let mut decisions = self.sign_in_decisions.lock().ok()?;
-        decisions.retain(|_, decision| decision.at.elapsed() < SIGN_IN_COOLDOWN);
-        decisions.get(&process).filter(|decision| decision.uid == uid).map(|decision| decision.matched)
+        let cooldown = self.sign_in_cooldown;
+        decisions.retain(|_, decision| decision.at.elapsed() < cooldown);
+        match decisions.get(&process) {
+            Some(decision) if decision.uid == uid => {
+                let matched = decision.matched;
+                decisions.remove(&process);
+                Some(matched)
+            }
+            _ => None,
+        }
     }
 
     fn remember_decision(&self, process: ProcessKey, uid: u32, matched: bool) {

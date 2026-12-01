@@ -1034,6 +1034,19 @@ fn enrolled_service(bus: &PrivateBus) -> (zbus::blocking::Connection, Arc<Atomic
     (conn, captures)
 }
 
+fn enrolled_service_with_sign_in_cooldown(bus: &PrivateBus, cooldown: std::time::Duration) -> (zbus::blocking::Connection, Arc<AtomicUsize>) {
+    let captures = Arc::new(AtomicUsize::new(0));
+    let engine = Engine { begins: Arc::default(), candidates: Vec::new() };
+    let core = Biometrics::new(Box::new(CountingSensor(captures.clone())), Box::new(engine), Box::new(Storage::default()), DEFAULT_TARGET_FAR);
+    serve_service(bus, Service::new(core, Arc::new(AllowAll)).with_sign_in_cooldown(cooldown));
+    let conn = client(bus);
+    let handle: String = proxy(&conn).call("EnrollBegin", &(my_uid(),)).unwrap();
+    proxy(&conn).call::<_, _, (String, String, u32, u32)>("EnrollCapture", &(handle.as_str(),)).unwrap();
+    proxy(&conn).call::<_, _, bool>("EnrollCommit", &(handle.as_str(),)).unwrap();
+    captures.store(0, Ordering::SeqCst);
+    (conn, captures)
+}
+
 fn unenrolled_service(bus: &PrivateBus) -> (zbus::blocking::Connection, Arc<AtomicUsize>) {
     let captures = Arc::new(AtomicUsize::new(0));
     let engine = Engine { begins: Arc::default(), candidates: Vec::new() };
@@ -1051,20 +1064,43 @@ fn sign_in_from_another_process(bus: &PrivateBus) -> String {
     format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
 }
 
+// @spec:AC-110
 #[test]
-fn a_sign_in_process_keeps_its_match_without_the_camera_and_others_get_their_own() {
+fn a_sign_in_process_reuses_its_match_once_then_needs_a_fresh_check_and_others_get_their_own() {
     let bus = PrivateBus::start();
     let (conn, captures) = enrolled_service(&bus);
     let uid = my_uid();
     assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid,)).unwrap());
     let first = captures.load(Ordering::SeqCst);
     assert!(first > 0);
-    assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid,)).unwrap(), "a lock screen re-asking keeps its unlock");
     let fresh = client(&bus);
-    assert!(proxy(&fresh).call::<_, _, bool>("VerifyForSignIn", &(uid,)).unwrap());
-    assert_eq!(captures.load(Ordering::SeqCst), first, "the camera stays off for the same process");
+    assert!(proxy(&fresh).call::<_, _, bool>("VerifyForSignIn", &(uid,)).unwrap(), "a lock screen re-asking keeps its unlock once, even over a new connection from the same process");
+    assert_eq!(captures.load(Ordering::SeqCst), first, "the one reuse does not touch the camera");
+    assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid,)).unwrap(), "once the reuse is spent, the next ask gets its own real check");
+    let after_second_check = captures.load(Ordering::SeqCst);
+    assert!(after_second_check > first, "the camera runs again once the earlier match has been spent");
     assert!(sign_in_from_another_process(&bus).contains("boolean true"));
-    assert!(captures.load(Ordering::SeqCst) > first, "another process is checked afresh");
+    assert!(captures.load(Ordering::SeqCst) > after_second_check, "another process is checked afresh, never from the first process's cache");
+}
+
+// @spec:AC-110
+#[test]
+fn the_reusable_window_is_ten_seconds_not_the_old_sixty() {
+    assert_eq!(openhellod::dbus_service::SIGN_IN_COOLDOWN, std::time::Duration::from_secs(10));
+}
+
+// @spec:AC-110
+#[test]
+fn a_match_older_than_the_window_is_no_longer_reusable() {
+    let bus = PrivateBus::start();
+    let (conn, captures) = enrolled_service_with_sign_in_cooldown(&bus, std::time::Duration::from_millis(80));
+    let uid = my_uid();
+    assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid,)).unwrap());
+    let first = captures.load(Ordering::SeqCst);
+    assert!(first > 0);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid,)).unwrap(), "past the window, the owner is still signed in, just by a fresh check");
+    assert!(captures.load(Ordering::SeqCst) > first, "a stale match outside the window is never reused");
 }
 
 #[test]
