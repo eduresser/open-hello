@@ -1,0 +1,127 @@
+# Spec: Privilege separation
+
+> feature: privilege-separation
+> status: draft
+
+## Context
+
+The security audit of 2026-12-01 found that the polkit admin rule written by "Use my face for admin prompts" (window, CLI and package install) is granted to accounts that are not full administrators, so a user with a narrow sudo rule becomes root through `pkexec`; grants survive account deletion; and openhellod, which parses camera frames and runs ONNX inference as root, can still write `/etc/sudoers.d` and `/etc/polkit-1`, so a parsing bug becomes permanent root. keyd hands its ticket key to any root peer and can rewrite all of `/etc/openhello`, daemons may write secrets to core dumps, and the SELinux module is broader than needed.
+
+Owner decision (2026-12-01): the everyday use does not change; the admin switch keeps working for real administrators on openSUSE-style systems.
+
+## Stories
+
+### US-035 — Only real administrators get face for admin prompts
+
+As the administrator, I want the admin-prompt switch to work only for accounts that are already full administrators, so that it never promotes anyone.
+
+#### AC-117 — The switch refuses an account that is not a full administrator
+
+- **Given** a user whose sudo rights are narrower than `(ALL) ALL` (for example only `apt-get upgrade`) or none
+- **When** the window switch, `openhello-cli admin own-password UID` or the D-Bus method asks to turn it on
+- **Then** nothing is written to `/etc/sudoers.d` or `/etc/polkit-1/rules.d`, and the window and CLI say "this account is not an administrator"
+
+#### AC-118 — Installing the package as a narrow sudo user grants nothing
+
+- **Given** the package is installed or upgraded through `sudo` by a user who may run only the package manager
+- **When** the post-install script runs
+- **Then** no sudoers drop-in or polkit rule is written for that user
+
+#### AC-119 — A real administrator on openSUSE still gets face for admin prompts
+
+- **Given** an openSUSE administrator (`ALL ALL=(ALL) ALL` with `Defaults targetpw`) who installs the package with `sudo` or flips the switch
+- **When** the grant runs
+- **Then** both files are written as before and `sudo`/`pkexec` accept their face or own password, exactly as before this feature
+
+#### AC-120 — The authorization prompt says what the switch really does
+
+- **Given** the polkit action that turns the switch on
+- **When** the prompt is shown
+- **Then** its message says the account becomes an administrator that can use its own password or face for admin prompts
+
+### US-036 — Grants never outlive the account
+
+As the administrator, I want a grant to disappear with the account, so that a new account reusing a name or uid never inherits admin rights.
+
+#### AC-121 — A recreated account with the same name or uid is not an administrator
+
+- **Given** a grant for bob (uid 1001), after which bob is deleted and a new account reuses the name "bob" or the uid 1001
+- **When** the new account uses `pkexec` or `sudo`
+- **Then** the polkit rule does not match (it checks both name and uid) and the stale sudoers drop-in is gone
+
+#### AC-122 — Grants for deleted accounts are removed at service start
+
+- **Given** drop-ins for a uid that no longer exists
+- **When** openhellod (or the admin helper) starts or the sudo policy is read
+- **Then** those drop-ins are removed and a log line names the uid
+
+#### AC-123 — No half grant is left behind
+
+- **Given** the polkit step fails after the sudoers file was written, or the keyd purge fails during "Delete face data"
+- **When** the operation ends
+- **Then** the sudoers file is rolled back, and purge always removes both admin files whatever the keyd outcome
+
+### US-037 — A bug in camera or model code cannot give root
+
+As the owner, I want the daemon that parses camera frames to run with as little power as possible, so that a bug there cannot take over the machine.
+
+#### AC-124 — The biometrics daemon runs without root powers
+
+- **Given** the installed openhellod.service
+- **When** it runs
+- **Then** it runs as a dedicated `openhello` user with no capabilities, `@privileged` denied and no write access to `/etc/sudoers.d` or `/etc/polkit-1`, and face sign-in, enrollment and test still work
+
+#### AC-125 — Admin files are written only by a small helper that re-checks everything
+
+- **Given** the admin switch is turned on or off
+- **When** openhellod forwards the request
+- **Then** a separate root helper accepts only "use-own UID" or "restore UID" from openhellod's service, re-checks that the uid is a full administrator (AC-117) and writes the files; any other caller or command is refused
+
+#### AC-126 — keyd can write only its own files under /etc/openhello
+
+- **Given** the installed openhello-keyd.service
+- **When** keyd runs
+- **Then** it can write `/etc/openhello/auth` only, and `openhello.env` and `engine.json` are read-only to it
+
+#### AC-127 — Only openhellod receives the ticket key
+
+- **Given** a root process that is not openhellod (outside openhellod.service)
+- **When** it asks keyd's ticket socket for the ticket key
+- **Then** keyd refuses and logs the refused peer; openhellod still gets the key
+
+#### AC-128 — Daemons never write secrets to core dumps
+
+- **Given** openhellod or openhello-keyd crashes
+- **When** the kernel would write a core dump
+- **Then** none is written (core limit 0 and the process is marked non-dumpable)
+
+#### AC-129 — The SELinux module only opens what the polkit helper needs
+
+- **Given** the shipped SELinux module on an enforcing system
+- **When** policykit_auth_t connects to sockets
+- **Then** it may connect only to keyd's token socket type, not to any unconfined service or any socket in /run
+
+#### AC-130 — Privileged helpers are run by absolute path and package scripts ignore test variables
+
+- **Given** a root shell with a user-writable PATH or `OPENHELLO_PKG_*` variables set
+- **When** the admin code runs `visudo`/`sudo`, or the package scripts run
+- **Then** fixed absolute paths are used and the `OPENHELLO_PKG_*` overrides are ignored
+
+## Out of scope
+
+- Confining both daemons in their own SELinux domains (follow-up; this feature only narrows the existing module).
+- Changing who may enroll (already correct).
+
+## Assumptions
+
+| ID | Assumption | Status | Resolution |
+|---|---|---|---|
+| ASM-035 | "Full administrator" = `sudo -l -U user` lists `(ALL) ALL` or `(ALL : ALL) ALL`. Under openSUSE `targetpw` every user lists `ALL ALL=(ALL) ALL`, so there the real gate is knowing the root password: the installer typed it for `sudo`, and the window switch asks for it through `auth_admin` | open | — |
+| ASM-036 | openhellod works as a dedicated user with SupplementaryGroups=video tss (camera, emitter XU ioctl, TPM template key) | open | — |
+| ASM-037 | The admin helper can be a socket-activated root service that identifies openhellod by its cgroup | open | — |
+
+## Open questions
+
+| ID | Question | Status | Answer |
+|---|---|---|---|
+| Q-009 | Should package installation still grant the installing administrator automatically, or only through the window switch? | answered | Automatic, but only for a full administrator (owner, 2026-12-01). Matches Windows: only members of Administrators elevate with their own credential; a standard user needs an administrator's credentials. Keeps the openSUSE fix (sudo/pkexec asking for root) working with no extra step |
