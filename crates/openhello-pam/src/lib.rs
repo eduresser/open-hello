@@ -129,20 +129,22 @@ const OBJECT_PATH: &str = "/io/openhello/Biometrics1";
 const ALREADY_DECIDED: &str = "io.openhello.Error.AlreadyDecided";
 const DEFAULT_AUTH_DIR: &str = "/etc/openhello/auth";
 const ROOT_UID: u32 = 0;
-const DENIED_SERVICES: [&str; 13] = [
-    "login",
-    "su",
-    "su-l",
-    "sshd",
-    "cron",
-    "crond",
-    "atd",
-    "passwd",
-    "chsh",
-    "chfn",
-    "runuser",
-    "runuser-l",
-    "other",
+const DEFAULT_ALLOWED_SERVICES: [&str; 15] = [
+    "sudo",
+    "sudo-i",
+    "polkit-1",
+    "kde",
+    "kscreensaver",
+    "gdm-password",
+    "sddm",
+    "lightdm",
+    "xscreensaver",
+    "cinnamon-screensaver",
+    "mate-screensaver",
+    "xfce4-screensaver",
+    "swaylock",
+    "hyprlock",
+    "i3lock",
 ];
 
 extern "C" {
@@ -227,7 +229,8 @@ unsafe fn local_target(pamh: *mut c_void, args: &[String]) -> Result<(u32, Strin
         .filter(|u| !u.is_empty())
         .ok_or(ignore(Reason::NoUser))?;
     let uid = uid_of(&user).ok_or(ignore(Reason::NoUser))?;
-    local_session_allowed(pamh, uid).map_err(|reason| {
+    let settings = module_settings(args).map_err(|_| ignore(Reason::KeydUnavailable))?;
+    local_session_allowed(pamh, uid, &settings).map_err(|reason| {
         let text = with_probes(pamh, session::describe);
         debug::report_text(args.iter().any(|a| a == "debug"), &debug::syslog, &text);
         ignore(reason)
@@ -572,13 +575,13 @@ unsafe fn with_probes<T>(pamh: *mut c_void, use_probes: impl FnOnce(&session::Pr
     use_probes(&probes)
 }
 
-unsafe fn local_session_allowed(pamh: *mut c_void, uid: u32) -> Result<(), Reason> {
+unsafe fn local_session_allowed(pamh: *mut c_void, uid: u32, settings: &Settings) -> Result<(), Reason> {
     let service = item_text(pamh, PAM_SERVICE).unwrap_or_default();
     with_probes(pamh, |probes| {
         if session::remote_session_open(probes, uid) {
             return Err(Reason::RemoteSessionOpen);
         }
-        permitted(session::locate(probes), &service)
+        permitted(session::locate(probes), &service, settings)
     })
 }
 
@@ -592,16 +595,23 @@ unsafe fn password_left_empty(pamh: *mut c_void) -> bool {
     rc == PAM_SUCCESS && !token.is_null() && *token == 0
 }
 
-fn permitted(locality: Locality, service: &str) -> Result<(), Reason> {
+fn permitted(locality: Locality, service: &str, settings: &Settings) -> Result<(), Reason> {
     match locality {
         Locality::Remote => return Err(Reason::Remote),
         Locality::Unknown => return Err(Reason::NotLocal),
         Locality::Local => {}
     }
-    if DENIED_SERVICES.contains(&service) {
+    if !service_allowed(service, settings) {
         return Err(Reason::ServiceDenied);
     }
     Ok(())
+}
+
+fn service_allowed(service: &str, settings: &Settings) -> bool {
+    match &settings.allowed_services {
+        Some(list) => list.iter().any(|allowed| allowed == service),
+        None => DEFAULT_ALLOWED_SERVICES.contains(&service),
+    }
 }
 
 #[no_mangle]
@@ -724,8 +734,8 @@ fn name_has_owner(address: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        permitted, with_default_socket, Locality, Reason, Settings, BUDGET, DEFAULT_TOKEN_SOCKET,
-        DENIED_SERVICES, SIGN_TIMEOUT, VERIFY_TIMEOUT,
+        permitted, with_default_socket, Locality, Reason, Settings, BUDGET,
+        DEFAULT_ALLOWED_SERVICES, DEFAULT_TOKEN_SOCKET, SIGN_TIMEOUT, VERIFY_TIMEOUT,
     };
     use openhello_auth_proto::{FACE_ATTEMPT_BUDGET, FACE_DECISION_BUDGET};
 
@@ -748,7 +758,7 @@ mod tests {
     fn a_configured_socket_wins_over_the_default() {
         let configured = Settings {
             token_socket: Some("/run/other.sock".into()),
-            bus_address: None,
+            ..Settings::default()
         };
         let settings = with_default_socket(Ok(configured), true).unwrap();
         assert_eq!(settings.token_socket, Some("/run/other.sock".into()));
@@ -758,25 +768,64 @@ mod tests {
 
     #[test]
     fn remote_or_headless_sessions_are_ignored_before_the_service_is_considered() {
+        let settings = Settings::default();
         for service in ["sudo", "sshd"] {
-            assert_eq!(permitted(Locality::Remote, service), Err(Reason::Remote));
-            assert_eq!(permitted(Locality::Unknown, service), Err(Reason::NotLocal));
+            assert_eq!(
+                permitted(Locality::Remote, service, &settings),
+                Err(Reason::Remote)
+            );
+            assert_eq!(
+                permitted(Locality::Unknown, service, &settings),
+                Err(Reason::NotLocal)
+            );
         }
     }
 
     // @covers:AC-028-pam-local-session
+    // @spec:AC-103
     #[test]
-    fn denylisted_services_are_ignored_and_every_other_local_service_acts() {
-        for service in DENIED_SERVICES {
+    fn only_services_on_the_default_allow_list_act_and_every_other_local_service_is_ignored() {
+        let settings = Settings::default();
+        for service in DEFAULT_ALLOWED_SERVICES {
             assert_eq!(
-                permitted(Locality::Local, service),
+                permitted(Locality::Local, service, &settings),
+                Ok(()),
+                "{service}"
+            );
+        }
+        for service in [
+            "xrdp-sesman",
+            "cups",
+            "dovecot",
+            "vsftpd",
+            "login",
+            "su",
+            "sshd",
+            "other",
+            "",
+        ] {
+            assert_eq!(
+                permitted(Locality::Local, service, &settings),
                 Err(Reason::ServiceDenied),
                 "{service}"
             );
         }
-        for service in ["sudo", "polkit-1", "openhello-interactive", "loginx", ""] {
-            assert_eq!(permitted(Locality::Local, service), Ok(()), "{service}");
-        }
+    }
+
+    #[test]
+    fn a_configured_allow_list_replaces_the_default() {
+        let settings = Settings {
+            allowed_services: Some(vec!["custom-locker".into()]),
+            ..Settings::default()
+        };
+        assert_eq!(
+            permitted(Locality::Local, "custom-locker", &settings),
+            Ok(())
+        );
+        assert_eq!(
+            permitted(Locality::Local, "sudo", &settings),
+            Err(Reason::ServiceDenied)
+        );
     }
 
     // @covers:AC-041-pam-budget

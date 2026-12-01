@@ -22,10 +22,10 @@ const INCLUDED: &str = "sudo-openhello";
 const BUS_NAME: &str = "io.openhello.Biometrics1";
 const OBJECT_PATH: &str = "/io/openhello/Biometrics1";
 const STACK: &str = include_str!("../../../packaging/pam/sudo-openhello");
-const INTERACTIVE_SERVICE: &str = "openhello-interactive";
+const INTERACTIVE_SERVICE: &str = "sudo-i";
 const COMMON_STACK: &str = "auth sufficient pam_openhello.so\n";
 const INTERACTIVE_STACK: &str = "auth sufficient pam_openhello.so\nauth required pam_deny.so\n";
-const DENIED_SERVICES: [&str; 13] = [
+const SERVICES_NOT_ON_THE_ALLOW_LIST: [&str; 16] = [
     "login",
     "su",
     "su-l",
@@ -39,6 +39,9 @@ const DENIED_SERVICES: [&str; 13] = [
     "runuser",
     "runuser-l",
     "other",
+    "xrdp-sesman",
+    "cups",
+    "dovecot",
 ];
 const WITHIN_BUDGET: Duration = Duration::from_secs(5);
 const SLOW_VERIFY: Duration = Duration::from_secs(6);
@@ -1291,13 +1294,14 @@ fn a_local_interactive_service_authenticates_a_face_without_privilege_and_falls_
 
 // @covers:AC-028-pam-path
 // @spec:AC-098
+// @spec:AC-103
 #[test]
-fn the_common_stack_placement_acts_on_local_services_and_ignores_the_denylist_remote_and_root() {
+fn the_common_stack_placement_acts_on_allow_listed_services_and_ignores_the_rest_remote_and_root() {
     let rig = rig();
     with_fixture(&rig, |fixture| {
         let services = services(&rig, fixture);
 
-        for service in ["sudo", "polkit-1", INTERACTIVE_SERVICE] {
+        for service in ["sudo", "polkit-1", "gdm-password", INTERACTIVE_SERVICE] {
             let acted = scenario(
                 &rig,
                 fixture,
@@ -1310,7 +1314,7 @@ fn the_common_stack_placement_acts_on_local_services_and_ignores_the_denylist_re
         }
 
         let mut ignored = Vec::new();
-        for service in DENIED_SERVICES {
+        for service in SERVICES_NOT_ON_THE_ALLOW_LIST {
             ignored.push((
                 service,
                 scenario(

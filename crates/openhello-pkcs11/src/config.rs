@@ -18,6 +18,7 @@ const MAX_CONFIG_BYTES: u64 = 16 * 1024;
 pub struct Settings {
     pub token_socket: Option<PathBuf>,
     pub bus_address: Option<String>,
+    pub allowed_services: Option<Vec<String>>,
 }
 
 // setuid sudo runs with euid 0 and the caller's environment: only a root-owned file may name the sockets there.
@@ -94,6 +95,10 @@ fn parse(text: &str) -> Result<Settings, String> {
         match key {
             "token_socket" => settings.token_socket = Some(value.into()),
             "bus_address" => settings.bus_address = Some(value.to_string()),
+            "allowed_services" => {
+                settings.allowed_services =
+                    Some(value.split(',').map(str::trim).map(String::from).collect())
+            }
             other => return Err(format!("line {}: unknown key `{other}`", number + 1)),
         }
     }
