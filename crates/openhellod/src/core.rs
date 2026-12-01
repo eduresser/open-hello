@@ -15,6 +15,8 @@ pub const MAX_ATTEMPTS: u32 = 3;
 pub const DEFAULT_TARGET_FAR: f64 = 2e-4;
 pub const ATTEMPT_BUDGET: Duration = openhello_auth_proto::FACE_ATTEMPT_BUDGET;
 pub const DECISION_BUDGET: Duration = openhello_auth_proto::FACE_DECISION_BUDGET;
+pub const MAX_SCORED_ATTEMPTS_PER_UID: usize = 9;
+pub const SCORED_ATTEMPT_WINDOW: Duration = Duration::from_secs(60);
 
 pub type Cancel<'a> = &'a dyn Fn() -> bool;
 
@@ -90,6 +92,7 @@ pub struct Biometrics {
     keyd: Option<KeydClient>,
     last_key_purge: Option<KeyPurge>,
     clock: Box<dyn Clock>,
+    scored_attempts: HashMap<u32, Vec<Duration>>,
 }
 
 impl Biometrics {
@@ -99,7 +102,7 @@ impl Biometrics {
         storage: Box<dyn StorageBackend>,
         target_far: f64,
     ) -> Self {
-        Self { sensor, engine, storage, sessions: HashMap::new(), next_session: 1, started: Instant::now(), target_far, logger: Logger::stderr(Level::Info), tickets: None, last_delivery: None, keyd: None, last_key_purge: None, clock: Box::new(SystemClock(Instant::now())) }
+        Self { sensor, engine, storage, sessions: HashMap::new(), next_session: 1, started: Instant::now(), target_far, logger: Logger::stderr(Level::Info), tickets: None, last_delivery: None, keyd: None, last_key_purge: None, clock: Box::new(SystemClock(Instant::now())), scored_attempts: HashMap::new() }
     }
 
     pub fn with_logger(mut self, logger: Logger) -> Self {
@@ -207,6 +210,13 @@ impl Biometrics {
         challenge: Option<[u8; CHALLENGE_DIGEST_LEN]>,
         cancel: Cancel,
     ) -> Result<bool, DaemonError> {
+        if self.scored_attempt_budget_spent(uid) {
+            self.logger.log(Level::Warn, "attempt-budget-exceeded", &[("uid", Value::Uid(uid))]);
+            return Err(DaemonError::NoCamera(format!(
+                "uid {uid} already used {MAX_SCORED_ATTEMPTS_PER_UID} face attempts in the last {}s",
+                SCORED_ATTEMPT_WINDOW.as_secs()
+            )));
+        }
         let template = match self.storage.get(uid) {
             Ok(template) => template,
             Err(error @ (DaemonError::NotFound | DaemonError::Tampered)) => {
@@ -216,6 +226,7 @@ impl Biometrics {
             Err(other) => return Err(other),
         };
         let outcome = self.authenticate(&[(uid, template)], cancel)?;
+        self.record_scored_attempts(uid, outcome.attempts);
         let accepted = outcome.uid == Some(uid);
         self.logger.log(
             Level::Info,
@@ -381,6 +392,20 @@ impl Biometrics {
 
     fn now_ms(&self) -> u64 {
         self.started.elapsed().as_millis() as u64
+    }
+
+    fn scored_attempt_budget_spent(&mut self, uid: u32) -> bool {
+        let now = self.clock.elapsed();
+        let window = SCORED_ATTEMPT_WINDOW;
+        let attempts = self.scored_attempts.entry(uid).or_default();
+        attempts.retain(|&at| now.saturating_sub(at) < window);
+        attempts.len() >= MAX_SCORED_ATTEMPTS_PER_UID
+    }
+
+    fn record_scored_attempts(&mut self, uid: u32, attempts: u32) {
+        let now = self.clock.elapsed();
+        let log = self.scored_attempts.entry(uid).or_default();
+        log.extend(std::iter::repeat(now).take(attempts as usize));
     }
 }
 
@@ -928,6 +953,26 @@ mod tests {
 
     fn rig_failing_at_start() -> Rig {
         rig(&[Script::Accept], FRAME, Some(1))
+    }
+
+    // @spec:AC-112
+    #[test]
+    fn nine_scored_attempts_in_60s_exhaust_the_uids_budget_then_free_up_after_the_window() {
+        use Script::Reject;
+        let mut rig = rig(&[Reject, Reject, Reject], FRAME, None);
+        for _ in 0..3 {
+            assert!(!rig.core.verify(1000).unwrap());
+        }
+        assert_eq!((rig.begun(), rig.ended()), (9, 9));
+        let frames_spent = rig.counters.frames.load(Ordering::SeqCst);
+
+        assert!(matches!(rig.core.verify(1000), Err(DaemonError::NoCamera(_))));
+        assert_eq!((rig.begun(), rig.ended()), (9, 9));
+        assert_eq!(rig.counters.frames.load(Ordering::SeqCst), frames_spent);
+
+        rig.clock.0.fetch_add(SCORED_ATTEMPT_WINDOW.as_millis() as u64, Ordering::SeqCst);
+        assert!(!rig.core.verify(1000).unwrap());
+        assert_eq!((rig.begun(), rig.ended()), (12, 12));
     }
 
     // @spec:AC-043
