@@ -32,7 +32,7 @@
 - Notes: keyd says explicitly "secret withheld" vs "no secret".
 - Effort: medium
 
-## T-094 — openhellod: caller checks on Verify, VerifyForSignIn and Identify [pending]
+## T-094 — openhellod: caller checks on Verify, VerifyForSignIn and Identify [done]
 - Refs: US-032, AC-108, AC-109
 - Files: crates/openhellod/src/dbus_service.rs, crates/openhellod/tests/dbus_service.rs, packaging/io.openhello.Biometrics1.conf, crates/openhello-cli/src/main.rs
 - Notes: caller uid from the bus credentials; root or same uid; Identify root-only; CLI `identify` documents that it needs sudo.
