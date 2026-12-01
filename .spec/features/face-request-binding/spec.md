@@ -161,6 +161,12 @@ As the owner, I want the documentation to say what the face cannot protect again
 - **When** a reader looks for what the face does not protect
 - **Then** it says that a program already running as the user can trigger `sudo` while the user is in front of the camera, as with Windows Hello, and that the face is refused for other users, remote sessions and other services
 
+#### AC-159 — README states the wrapper-managed stack limitation
+
+- **Given** the README section "Known limitations"
+- **When** a reader on openSUSE or Fedora looks for what the face line's placement guarantees
+- **Then** it says that on these two distributions the face line sits outside the password module's own managed substack (pam-config, authselect), so it cannot be made to skip only the password module there; a face success there is refused by faillock/a second factor exactly as before this feature, but if faillock preauth or a second factor is later added inside that managed file, the face would skip it too
+
 ## Out of scope
 
 - A gesture or confirmation dialog for elevation (owner decision: no extra gesture).
@@ -183,4 +189,4 @@ As the owner, I want the documentation to say what the face cannot protect again
 |---|---|---|---|
 | Q-007 | Same-user malware in the owner's active session: block with a gesture or accept? | answered | Accept and document, no gesture, as Windows Hello (owner, 2026-12-01) |
 | Q-008 | Which screen-locker and display-manager service names go on the default allow list beyond sudo, sudo-i and polkit-1? | answered | Every known one, as data in the config (owner, 2026-12-01): kde, kscreensaver, gdm-password, sddm, lightdm, xscreensaver, cinnamon-screensaver, mate-screensaver, xfce4-screensaver, swaylock, hyprlock, i3lock, plus sudo, sudo-i, polkit-1 |
-| Q-014 | On openSUSE (pam-config) and Fedora (authselect), AC-106 (second factor still runs after a face success) cannot be met without editing the tool-managed stack file directly, which risks a later `pam-config`/`authselect` run silently wiping the edit. Accept the gap (bare `sufficient`, documented) for v1, or take the risk of editing the managed file? | open | — |
+| Q-014 | On openSUSE (pam-config) and Fedora (authselect), AC-106 (second factor still runs after a face success) cannot be met without editing the tool-managed stack file directly, which risks a later `pam-config`/`authselect` run silently wiping the edit. Accept the gap (bare `sufficient`, documented) for v1, or take the risk of editing the managed file? | answered | Accept and document (owner, 2026-12-01): harmless on both distros' default stacks today (neither ships faillock preauth or a second factor inside the managed file); editing a tool-managed file risks a silent, worse regression on a future `pam-config`/`authselect` run. T-099 (README limitations) covers this. |

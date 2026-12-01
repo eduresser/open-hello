@@ -62,7 +62,8 @@
 - Notes: thread::Builder, catch_unwind on every export, RTLD_NODELETE or joined workers, per-thread signal handling; rust-version >= 1.81.
 - Effort: high
 
-## T-099 — README: same-user limitation [pending]
-- Refs: US-034, AC-116
+## T-099 — README: same-user and wrapper-managed stack limitations [pending]
+- Refs: US-034, AC-116, AC-159
 - Files: README.md, crates/openhello-cli/tests/packaging.rs
+- Notes: AC-159 settled by T-092's finding (Q-014, owner 2026-12-01): on openSUSE/Fedora the face line sits outside the password module's managed substack, so it cannot be scoped to skip only the password module there; document as a known limitation, not worsened by this feature.
 - Effort: low
