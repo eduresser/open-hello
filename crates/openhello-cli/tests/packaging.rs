@@ -288,3 +288,29 @@ fn the_packaged_selinux_module_only_widens_the_polkit_helper_and_login_manager_d
     }
     assert!(packaged_destinations().contains(&"/usr/share/openhello/selinux/openhello.cil".to_string()));
 }
+
+#[test]
+fn readme_documents_the_same_user_and_wrapper_managed_stack_limitations() {
+    let readme = fs::read_to_string(repo().join("README.md")).unwrap();
+    let section = readme
+        .split("## Known limitations")
+        .nth(1)
+        .unwrap()
+        .split("\n## ")
+        .next()
+        .unwrap();
+
+    // @spec:AC-116
+    assert!(section.contains("sudo"), "{section}");
+    assert!(section.contains("Windows Hello"), "{section}");
+    assert!(section.contains("another user's account"), "{section}");
+    assert!(section.contains("remote session"), "{section}");
+    assert!(section.contains("allow list"), "{section}");
+
+    // @spec:AC-159
+    assert!(section.contains("pam-config"), "{section}");
+    assert!(section.contains("authselect"), "{section}");
+    assert!(section.contains("managed stack file") || section.contains("managed substack"), "{section}");
+    assert!(section.contains("pam_faillock"), "{section}");
+    assert!(section.contains("not worsened"), "{section}");
+}
