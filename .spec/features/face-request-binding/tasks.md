@@ -56,7 +56,7 @@
 - Notes: in-memory sliding window, no persistence (attempt policy: no persistent lockout). Settles ASM-032.
 - Effort: medium
 
-## T-098 — PAM: no aborts, no code after unload [pending]
+## T-098 — PAM: no aborts, no code after unload [done]
 - Refs: US-033, AC-113, AC-114, AC-115
 - Files: crates/openhello-pam/src/lib.rs, crates/openhello-pam/Cargo.toml, crates/openhello-cli/tests/pam_sudo.rs
 - Notes: thread::Builder, catch_unwind on every export, RTLD_NODELETE or joined workers, per-thread signal handling; rust-version >= 1.81.
