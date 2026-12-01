@@ -8,7 +8,7 @@
 - Notes: when the requester is not root, return PAM_IGNORE unless uid_of(PAM_USER) equals the requester uid; root-run lockers/DMs use the owner of the requesting session. Settles ASM-030.
 - Effort: high
 
-## T-090 — PAM: locality from logind only, remote-session veto, pidfd [pending]
+## T-090 — PAM: locality from logind only, remote-session veto, pidfd [done]
 - Refs: US-030, AC-100, AC-101, AC-102, AC-104
 - Files: crates/openhello-pam/src/session.rs, crates/openhello-pam/src/lib.rs, crates/openhello-pam/src/debug.rs, crates/openhello-cli/tests/pam_sudo.rs
 - Notes: drop DISPLAY/XDG/SSH_CONNECTION and PAM_TTY as signals; greeter signal only for the display-manager cgroup; refuse while /run/systemd/users/<uid> lists a Remote=yes session. Runs after T-089 (shared files).
