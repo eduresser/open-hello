@@ -38,7 +38,7 @@
 - Notes: caller uid from the bus credentials; root or same uid; Identify root-only; CLI `identify` documents that it needs sudo.
 - Effort: medium
 
-## T-095 — openhellod: match reuse at most once in 10 s, cleared on Lock [pending]
+## T-095 — openhellod: match reuse at most once in 10 s, cleared on Lock [done]
 - Refs: US-032, AC-110
 - Files: crates/openhellod/src/dbus_service.rs, crates/openhellod/tests/dbus_service.rs
 - Notes: settles ASM-031 on the VMs listed in the VM test workflow memory. Runs after T-094 (shared files).
