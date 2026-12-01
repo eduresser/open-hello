@@ -14,7 +14,7 @@
 - Notes: drop DISPLAY/XDG/SSH_CONNECTION and PAM_TTY as signals; greeter signal only for the display-manager cgroup; refuse while /run/systemd/users/<uid> lists a Remote=yes session. Runs after T-089 (shared files).
 - Effort: high
 
-## T-091 — PAM: service allow list as data [pending]
+## T-091 — PAM: service allow list as data [done]
 - Refs: US-030, AC-103
 - Files: crates/openhello-pam/src/lib.rs, packaging/package/openhello.env, crates/openhello-cli/tests/pam_sudo.rs
 - Notes: replace DENIED_SERVICES with an allow list in the root-owned config; default list depends on Q-008. No per-DE code: the list is data.
