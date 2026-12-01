@@ -171,7 +171,7 @@ As the owner, I want the documentation to say what the face cannot protect again
 
 | ID | Assumption | Status | Resolution |
 |---|---|---|---|
-| ASM-030 | For every requester the "requesting user" can be read reliably: getuid() for setuid sudo, SO_PEERCRED of stdin for the socket-activated polkit helper, the session owner for root-run lockers and login managers | open | — |
+| ASM-030 | For every requester the "requesting user" can be read reliably: getuid() for setuid sudo, SO_PEERCRED of stdin for the socket-activated polkit helper, the session owner for root-run lockers and login managers | confirmed | T-089: holds, disambiguated structurally (ruid vs euid, then presence of a connected peer on stdin), not by PAM service name. A fully-root process with a stray connected socket on its stdin fd could be misclassified as the polkit helper; T-090/T-091 narrow this further if needed. |
 | ASM-031 | Lock screens that re-run PAM every second need at most one reuse of a match within 10 s (KDE starts a new greeter per lock; checked on GNOME, Cinnamon and XFCE before closing) | open | — |
 | ASM-032 | 9 scored attempts per uid per 60 s never bothers a legitimate owner (3 full requests) | open | — |
 | ASM-033 | A face line with `[success=N default=ignore]` that jumps over the password module can be placed on the four supported distributions' stacks without breaking the existing jump counts | open | — |

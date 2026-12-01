@@ -2,7 +2,7 @@
 
 > feature: face-request-binding
 
-## T-089 — PAM: face only for the requesting user's own account [pending]
+## T-089 — PAM: face only for the requesting user's own account [done]
 - Refs: US-029, AC-096, AC-097, AC-098, AC-099
 - Files: crates/openhello-pam/src/lib.rs, crates/openhello-pam/src/session.rs, crates/openhello-cli/tests/pam_sudo.rs
 - Notes: when the requester is not root, return PAM_IGNORE unless uid_of(PAM_USER) equals the requester uid; root-run lockers/DMs use the owner of the requesting session. Settles ASM-030.
