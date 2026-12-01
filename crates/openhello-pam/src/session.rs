@@ -1,15 +1,9 @@
 use std::path::Path;
 
-const DISPLAY_VARS: [&str; 4] = [
-    "DISPLAY",
-    "WAYLAND_DISPLAY",
-    "WAYLAND_SOCKET",
-    "XDG_SESSION_TYPE",
-];
-const GRAPHICAL_SESSION_TYPES: [&str; 3] = ["wayland", "x11", "mir"];
 const SESSION_DIR: &str = "/run/systemd/sessions";
 const USER_DIR: &str = "/run/systemd/users";
 const ROOT_UID: u32 = 0;
+const DISPLAY_MANAGER_UNIT: &str = "display-manager.service";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Locality {
@@ -28,23 +22,17 @@ pub struct Probes<'a> {
     pub sessions: &'a dyn Fn() -> Vec<String>,
 }
 
+// AC-100: environment variables and PAM_TTY are caller-supplied on a setuid host and prove
+// nothing about where the request comes from; only logind's own record of the caller's session
+// (or, failing that, the display-manager's own cgroup with a local greeter shown) counts.
 pub fn locate(probes: &Probes) -> Locality {
-    let present = |name: &str| (probes.env)(name).is_some();
-    let logind = logind_remote(probes);
-    if probes.rhost || present("SSH_CONNECTION") || logind == Some(true) {
+    if probes.rhost || (probes.env)("SSH_CONNECTION").is_some() {
         return Locality::Remote;
     }
-    let graphical = DISPLAY_VARS.iter().any(|name| match (probes.env)(name) {
-        Some(value) if *name == "XDG_SESSION_TYPE" => {
-            GRAPHICAL_SESSION_TYPES.contains(&value.as_str())
-        }
-        Some(value) => !value.is_empty(),
-        None => false,
-    });
-    if probes.tty || graphical || logind == Some(false) || local_greeter_present(probes) {
-        Locality::Local
-    } else {
-        Locality::Unknown
+    match logind_session_locality(probes) {
+        Some(locality) => locality,
+        None if local_greeter_signal(probes) => Locality::Local,
+        None => Locality::Unknown,
     }
 }
 
@@ -62,20 +50,32 @@ pub fn describe(probes: &Probes) -> String {
     };
     let peer = socket_peer_pid(libc::STDIN_FILENO);
     format!(
-        "locality cgroup={} peer_pid={} logind_remote={:?} rhost={} tty={}",
+        "locality cgroup={} peer_pid={} logind={:?} rhost={} tty={}",
         unit(&cgroup),
         peer.map_or("none".to_string(), |pid| pid.to_string()),
-        logind_remote(probes),
+        logind_session_locality(probes),
         probes.rhost,
         probes.tty,
     )
 }
 
+// AC-102: the greeter-present signal only benefits a process that is itself part of the
+// display manager's own cgroup, never an unrelated system service that happens to run while
+// a greeter is shown on some seat.
 pub fn is_login_manager_helper(probes: &Probes) -> bool {
-    let Some(cgroup) = (probes.cgroup)() else {
-        return false;
-    };
-    !in_user_tree(&cgroup) && local_greeter_present(probes)
+    local_greeter_signal(probes)
+}
+
+fn local_greeter_signal(probes: &Probes) -> bool {
+    (probes.cgroup)().is_some_and(|cgroup| is_display_manager_cgroup(&cgroup))
+        && local_greeter_present(probes)
+}
+
+fn is_display_manager_cgroup(cgroup: &str) -> bool {
+    cgroup
+        .lines()
+        .flat_map(|line| line.split('/'))
+        .any(|part| part == DISPLAY_MANAGER_UNIT)
 }
 
 fn in_user_tree(cgroup: &str) -> bool {
@@ -138,13 +138,33 @@ fn local_greeter_present(probes: &Probes) -> bool {
     })
 }
 
-fn logind_remote(probes: &Probes) -> Option<bool> {
+// AC-101: the owner having any Remote=yes session open elsewhere refuses the face for that
+// uid outright, independent of whether the current request's own locality looks fine.
+pub fn remote_session_open(probes: &Probes, uid: u32) -> bool {
+    let uid_line = format!("UID={uid}");
+    (probes.sessions)().iter().any(|text| {
+        let has = |entry: &str| text.lines().any(|line| line.trim() == entry);
+        has(&uid_line) && has("REMOTE=1")
+    })
+}
+
+// AC-100: local requires logind's own verdict for the caller's session (Remote=no, Active=yes,
+// on a seat); Remote=yes always wins regardless of Active/Seat.
+fn logind_session_locality(probes: &Probes) -> Option<Locality> {
     let cgroup = (probes.cgroup)()?;
     let id = session_id(&cgroup).or_else(|| display_session_id(&cgroup, probes))?;
     let text = (probes.session)(&id)?;
-    text.lines()
-        .find_map(|line| line.strip_prefix("REMOTE="))
-        .map(|value| value.trim() != "0")
+    let field = |name: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(name))
+            .map(str::trim)
+    };
+    if field("REMOTE=").map(|value| value != "0")? {
+        return Some(Locality::Remote);
+    }
+    let active = field("ACTIVE=").is_some_and(|value| value != "0");
+    let seated = field("SEAT=").is_some_and(|value| !value.is_empty());
+    (active && seated).then_some(Locality::Local)
 }
 
 fn session_id(cgroup: &str) -> Option<String> {
@@ -176,9 +196,75 @@ pub fn process_env(name: &str) -> Option<String> {
 
 pub fn process_cgroup() -> Option<String> {
     requester_cgroup(std::fs::read_to_string("/proc/self/cgroup").ok(), || {
-        let pid = socket_peer_pid(libc::STDIN_FILENO)?;
-        std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()
+        peer_cgroup(libc::STDIN_FILENO)
     })
+}
+
+// AC-104: while a pidfd stays open the kernel will not recycle its pid, so translating it to a
+// pid and reading /proc/<pid>/cgroup before closing it cannot land on an unrelated process that
+// reused the original pid. SO_PEERPIDFD needs Linux 6.5+; older kernels fall back to a recheck.
+fn peer_cgroup(fd: i32) -> Option<String> {
+    match peer_pidfd(fd) {
+        Some(pidfd) => {
+            let cgroup = pidfd_pid(pidfd).and_then(real_cgroup);
+            unsafe { libc::close(pidfd) };
+            cgroup
+        }
+        None => socket_peer_pid(fd).and_then(pid_cgroup_rechecked),
+    }
+}
+
+fn peer_pidfd(fd: i32) -> Option<i32> {
+    let mut pidfd: libc::c_int = -1;
+    let mut length = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_PEERPIDFD,
+            (&mut pidfd as *mut libc::c_int).cast(),
+            &mut length,
+        )
+    };
+    (rc == 0 && pidfd >= 0).then_some(pidfd)
+}
+
+fn pidfd_pid(pidfd: i32) -> Option<i32> {
+    std::fs::read_to_string(format!("/proc/self/fdinfo/{pidfd}"))
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("Pid:"))
+        .and_then(|value| value.trim().parse().ok())
+}
+
+fn real_stat(pid: i32) -> Option<String> {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()
+}
+
+fn real_cgroup(pid: i32) -> Option<String> {
+    std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()
+}
+
+fn pid_cgroup_rechecked(pid: i32) -> Option<String> {
+    cgroup_via_recheck(pid, &real_stat, &real_cgroup)
+}
+
+// No pidfd: compare the process's start time (stat field 22, stable across its lifetime) before
+// and after the cgroup read, refusing instead of granting when the pid turns out to have changed
+// identity in between (AC-104's minimum fallback).
+fn cgroup_via_recheck(
+    pid: i32,
+    stat: &dyn Fn(i32) -> Option<String>,
+    cgroup: &dyn Fn(i32) -> Option<String>,
+) -> Option<String> {
+    let before = start_time(&stat(pid)?)?.to_string();
+    let text = cgroup(pid)?;
+    let after = start_time(&stat(pid)?)?.to_string();
+    (before == after).then_some(text)
+}
+
+fn start_time(stat: &str) -> Option<&str> {
+    stat.rsplit_once(')')?.1.split_whitespace().nth(19)
 }
 
 pub fn process_session(id: &str) -> Option<String> {
@@ -268,9 +354,9 @@ mod tests {
         assert_eq!(run(cron), Locality::Unknown);
     }
 
-    // @covers:AC-028-pam-local-session
+    // @spec:AC-100
     #[test]
-    fn each_graphical_hint_alone_makes_the_session_local() {
+    fn no_environment_variable_or_tty_makes_a_session_local_on_its_own() {
         for env in [
             &[("WAYLAND_SOCKET", "3")][..],
             &[("WAYLAND_DISPLAY", "wayland-0")],
@@ -278,67 +364,92 @@ mod tests {
             &[("XDG_SESSION_TYPE", "wayland")],
             &[("XDG_SESSION_TYPE", "x11")],
             &[("XDG_SESSION_TYPE", "mir")],
+            &[("XDG_SESSION_TYPE", "tty")],
+            &[("XDG_SESSION_TYPE", "unspecified")],
         ] {
-            assert_eq!(run(Case { env, ..NOTHING }), Locality::Local, "{env:?}");
+            assert_eq!(run(Case { env, ..NOTHING }), Locality::Unknown, "{env:?}");
         }
         let tty = Case {
             tty: true,
             ..NOTHING
         };
-        assert_eq!(run(tty), Locality::Local);
-    }
-
-    // @covers:AC-028-pam-local-session
-    #[test]
-    fn a_text_session_type_or_empty_display_is_not_a_local_hint() {
-        for env in [
-            &[("XDG_SESSION_TYPE", "tty")][..],
-            &[("XDG_SESSION_TYPE", "unspecified")],
-            &[("DISPLAY", "")],
-        ] {
-            assert_eq!(run(Case { env, ..NOTHING }), Locality::Unknown, "{env:?}");
-        }
-    }
-
-    // @covers:AC-028-pam-local-session
-    #[test]
-    fn the_logind_session_decides_when_the_environment_is_silent() {
-        let local = Case {
+        assert_eq!(run(tty), Locality::Unknown);
+        let graphical_env_but_no_logind_session = Case {
+            env: &[("DISPLAY", ":0"), ("XDG_SESSION_TYPE", "wayland")],
+            tty: true,
             cgroup: Some(SESSION_CGROUP),
-            session: Some("USER=1000\nREMOTE=0\n"),
+            session: None,
             ..NOTHING
         };
-        assert_eq!(run(local), Locality::Local);
+        assert_eq!(
+            run(graphical_env_but_no_logind_session),
+            Locality::Unknown
+        );
+    }
+
+    // @spec:AC-100
+    #[test]
+    fn only_a_logind_session_with_remote_no_active_yes_and_a_seat_is_local() {
+        let complete = Case {
+            cgroup: Some(SESSION_CGROUP),
+            session: Some("USER=1000\nREMOTE=0\nACTIVE=1\nSEAT=seat0\n"),
+            ..NOTHING
+        };
+        assert_eq!(run(complete), Locality::Local);
+
+        let missing_active = Case {
+            cgroup: Some(SESSION_CGROUP),
+            session: Some("REMOTE=0\nSEAT=seat0\n"),
+            ..NOTHING
+        };
+        assert_eq!(run(missing_active), Locality::Unknown);
+
+        let missing_seat = Case {
+            cgroup: Some(SESSION_CGROUP),
+            session: Some("REMOTE=0\nACTIVE=1\n"),
+            ..NOTHING
+        };
+        assert_eq!(run(missing_seat), Locality::Unknown);
+
+        let empty_seat = Case {
+            cgroup: Some(SESSION_CGROUP),
+            session: Some("REMOTE=0\nACTIVE=1\nSEAT=\n"),
+            ..NOTHING
+        };
+        assert_eq!(run(empty_seat), Locality::Unknown);
+
+        let inactive = Case {
+            cgroup: Some(SESSION_CGROUP),
+            session: Some("REMOTE=0\nACTIVE=0\nSEAT=seat0\n"),
+            ..NOTHING
+        };
+        assert_eq!(run(inactive), Locality::Unknown);
+
         let remote = Case {
             cgroup: Some(SESSION_CGROUP),
-            session: Some("USER=1000\nREMOTE=1\n"),
+            session: Some("REMOTE=1\nACTIVE=1\nSEAT=seat0\n"),
             ..NOTHING
         };
         assert_eq!(run(remote), Locality::Remote);
-    }
 
-    // @covers:AC-028-pam-local-session
-    #[test]
-    fn a_remote_logind_session_beats_a_local_looking_environment() {
-        let case = Case {
-            env: &[("DISPLAY", ":0")],
+        let remote_without_active_or_seat = Case {
             cgroup: Some(SESSION_CGROUP),
             session: Some("REMOTE=1\n"),
             ..NOTHING
         };
-        assert_eq!(run(case), Locality::Remote);
+        assert_eq!(run(remote_without_active_or_seat), Locality::Remote);
     }
 
-    // @covers:AC-028-pam-local-session
+    // @spec:AC-100
     #[test]
-    fn ssh_wins_over_an_inherited_display_and_a_local_session_file() {
+    fn ssh_wins_over_an_inherited_display_and_a_fully_local_session_file() {
         let case = Case {
             env: &[
                 ("SSH_CONNECTION", "10.0.0.1 22 10.0.0.2 22"),
                 ("DISPLAY", ":0"),
             ],
             cgroup: Some(SESSION_CGROUP),
-            session: Some("REMOTE=0\n"),
+            session: Some("REMOTE=0\nACTIVE=1\nSEAT=seat0\n"),
             ..NOTHING
         };
         assert_eq!(run(case), Locality::Remote);
@@ -350,27 +461,21 @@ mod tests {
         assert_eq!(run(rhost), Locality::Remote);
     }
 
-    // @covers:AC-028-pam-local-session
+    // @spec:AC-100
     #[test]
-    fn an_unreadable_session_file_or_cgroup_falls_back_to_the_other_probes() {
-        let unreadable = Case {
+    fn an_unreadable_session_file_or_cgroup_leaves_locality_unknown_with_no_environment_fallback() {
+        let unreadable_session = Case {
             env: &[("WAYLAND_SOCKET", "3")],
             cgroup: Some(SESSION_CGROUP),
             session: None,
             ..NOTHING
         };
-        assert_eq!(run(unreadable), Locality::Local);
+        assert_eq!(run(unreadable_session), Locality::Unknown);
         let no_cgroup = Case {
             env: &[("XDG_SESSION_TYPE", "x11")],
             ..NOTHING
         };
-        assert_eq!(run(no_cgroup), Locality::Local);
-        let silent = Case {
-            cgroup: Some(SESSION_CGROUP),
-            session: None,
-            ..NOTHING
-        };
-        assert_eq!(run(silent), Locality::Unknown);
+        assert_eq!(run(no_cgroup), Locality::Unknown);
     }
 
     const SERVICE_CGROUP: &str =
@@ -382,7 +487,7 @@ mod tests {
         let local = Case {
             cgroup: Some(SERVICE_CGROUP),
             user: Some("NAME=eduresser\nDISPLAY=7\n"),
-            session: Some("REMOTE=0\n"),
+            session: Some("REMOTE=0\nACTIVE=1\nSEAT=seat0\n"),
             ..NOTHING
         };
         assert_eq!(run(local), Locality::Local);
@@ -402,7 +507,7 @@ mod tests {
             let unknown = Case {
                 cgroup: Some(SERVICE_CGROUP),
                 user,
-                session: Some("REMOTE=0\n"),
+                session: Some("REMOTE=0\nACTIVE=1\nSEAT=seat0\n"),
                 ..NOTHING
             };
             assert_eq!(run(unknown), Locality::Unknown, "{user:?}");
@@ -410,7 +515,7 @@ mod tests {
         let system = Case {
             cgroup: Some("0::/system.slice/cron.service\n"),
             user: Some("DISPLAY=7\n"),
-            session: Some("REMOTE=0\n"),
+            session: Some("REMOTE=0\nACTIVE=1\nSEAT=seat0\n"),
             ..NOTHING
         };
         assert_eq!(run(system), Locality::Unknown);
@@ -427,7 +532,7 @@ mod tests {
 
     const GREETER_CGROUP: &str = "0::/system.slice/display-manager.service\n";
 
-    // @covers:AC-028-pam-local-session
+    // @spec:AC-102
     #[test]
     fn a_login_manager_helper_is_local_when_logind_has_a_local_greeter_session() {
         let greeter = Case {
@@ -441,7 +546,7 @@ mod tests {
         assert_eq!(run(greeter), Locality::Local);
     }
 
-    // @covers:AC-028-pam-local-session
+    // @spec:AC-102
     #[test]
     fn a_greeter_session_does_not_make_remote_or_unrelated_processes_local() {
         let remote_greeter = Case {
@@ -462,11 +567,22 @@ mod tests {
             ..NOTHING
         };
         assert_eq!(run(ssh), Locality::Remote);
+        // The vulnerability this AC closes: a service with its own system-unit cgroup (not
+        // user-tree, not display-manager.service) must stay Unknown even though a local
+        // greeter is shown on some seat, e.g. an xrdp-sesman or cups process running at the
+        // same time the desk's greeter is up.
+        let unrelated_system_service = Case {
+            cgroup: Some("0::/system.slice/xrdp-sesman.service\n"),
+            sessions: &["CLASS=greeter\nREMOTE=0\n"],
+            ..NOTHING
+        };
+        assert_eq!(run(unrelated_system_service), Locality::Unknown);
     }
 
-    // @covers:AC-028-pam-local-session
+    // @spec:AC-102
     #[test]
-    fn the_login_manager_helper_is_outside_every_user_session_with_a_local_greeter() {
+    fn the_login_manager_helper_is_outside_every_user_session_and_every_unrelated_service_with_a_local_greeter()
+    {
         let greeters: &[&str] = &["CLASS=greeter\nREMOTE=0\n"];
         let helper = Case {
             cgroup: Some(GREETER_CGROUP),
@@ -478,6 +594,8 @@ mod tests {
             Some(SESSION_CGROUP),
             Some(SERVICE_CGROUP),
             Some("0::/user.slice/user-1000.slice/user@1000.service/app.slice/x.scope\n"),
+            Some("0::/system.slice/cron.service\n"),
+            Some("0::/system.slice/xrdp-sesman.service\n"),
             None,
         ] {
             let other = Case {
@@ -576,5 +694,105 @@ mod tests {
     #[test]
     fn same_account_treats_a_root_requester_like_no_requester() {
         assert!(same_account(Some(0), 1000));
+    }
+
+    fn remote_open(sessions: &[&str], uid: u32) -> bool {
+        let env = |_: &str| None;
+        let cgroup = || None;
+        let session = |_: &str| None;
+        let user = |_: &str| None;
+        let sessions = || sessions.iter().map(|s| s.to_string()).collect();
+        remote_session_open(
+            &Probes {
+                rhost: false,
+                tty: false,
+                env: &env,
+                cgroup: &cgroup,
+                session: &session,
+                user: &user,
+                sessions: &sessions,
+            },
+            uid,
+        )
+    }
+
+    // @spec:AC-101
+    #[test]
+    fn a_remote_session_open_for_the_target_uid_is_detected_regardless_of_other_sessions() {
+        let sessions = [
+            "UID=1000\nREMOTE=0\n",
+            "UID=1000\nREMOTE=1\n",
+            "UID=2000\nREMOTE=0\n",
+        ];
+        assert!(remote_open(&sessions, 1000));
+        assert!(!remote_open(&sessions, 2000));
+        assert!(!remote_open(&sessions, 3000));
+    }
+
+    // @spec:AC-101
+    #[test]
+    fn no_remote_session_for_the_target_uid_means_the_veto_does_not_fire() {
+        assert!(!remote_open(&["UID=1000\nREMOTE=0\n", "UID=2000\nREMOTE=1\n"], 1000));
+        assert!(!remote_open(&[], 1000));
+    }
+
+    fn fake_stat(starttime: u64) -> String {
+        format!("1 (sh) S {}{starttime} 0 0", "0 ".repeat(18))
+    }
+
+    // @spec:AC-104
+    #[test]
+    fn the_cgroup_is_refused_when_the_process_identity_changes_between_the_two_proc_reads() {
+        assert_eq!(start_time(&fake_stat(12345)), Some("12345"));
+        let same_pid = |_pid: i32| Some(fake_stat(12345));
+        let changed_pid = {
+            let call = std::cell::Cell::new(0);
+            move |_pid: i32| {
+                let n = call.get();
+                call.set(n + 1);
+                Some(fake_stat(if n == 0 { 12345 } else { 99999 }))
+            }
+        };
+        let cgroup = |_pid: i32| Some("0::/user.slice/user-1000.slice/session-7.scope\n".to_string());
+
+        assert_eq!(
+            cgroup_via_recheck(1, &same_pid, &cgroup).as_deref(),
+            Some("0::/user.slice/user-1000.slice/session-7.scope\n")
+        );
+        assert_eq!(cgroup_via_recheck(1, &changed_pid, &cgroup), None);
+
+        let gone = |_pid: i32| None;
+        assert_eq!(cgroup_via_recheck(1, &gone, &cgroup), None);
+        let no_cgroup = |_pid: i32| None;
+        assert_eq!(cgroup_via_recheck(1, &same_pid, &no_cgroup), None);
+    }
+
+    #[test]
+    fn start_time_is_read_past_the_parenthesised_command_whatever_it_contains() {
+        assert_eq!(
+            start_time("4242 (sh (weird) name) S 1 1 1 0 -1 4 0 0 0 0 0 0 0 0 20 0 1 0 777 0 0"),
+            Some("777")
+        );
+        assert_eq!(start_time("no-parens-here"), None);
+    }
+
+    // @spec:AC-104
+    #[test]
+    fn a_pidfd_obtained_from_a_live_unix_socket_peer_resolves_to_the_connecting_process() {
+        use std::os::fd::AsRawFd;
+        let (left, _right) = std::os::unix::net::UnixStream::pair().unwrap();
+        match peer_pidfd(left.as_raw_fd()) {
+            Some(pidfd) => {
+                let pid = pidfd_pid(pidfd).expect("a live pidfd must resolve to a pid");
+                assert_eq!(pid, std::process::id() as i32);
+                assert!(real_cgroup(pid).is_some());
+                unsafe { libc::close(pidfd) };
+            }
+            None => {
+                eprintln!("SO_PEERPIDFD unsupported on this kernel (needs Linux 6.5+); skipping");
+            }
+        }
+        let file = std::fs::File::open("/dev/null").unwrap();
+        assert_eq!(peer_pidfd(file.as_raw_fd()), None);
     }
 }

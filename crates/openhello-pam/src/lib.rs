@@ -223,15 +223,15 @@ unsafe fn eligible(
 }
 
 unsafe fn local_target(pamh: *mut c_void, args: &[String]) -> Result<(u32, String), Exit> {
-    local_session_allowed(pamh).map_err(|reason| {
-        let text = with_probes(pamh, session::describe);
-        debug::report_text(args.iter().any(|a| a == "debug"), &debug::syslog, &text);
-        ignore(reason)
-    })?;
     let user = item_text(pamh, PAM_USER)
         .filter(|u| !u.is_empty())
         .ok_or(ignore(Reason::NoUser))?;
     let uid = uid_of(&user).ok_or(ignore(Reason::NoUser))?;
+    local_session_allowed(pamh, uid).map_err(|reason| {
+        let text = with_probes(pamh, session::describe);
+        debug::report_text(args.iter().any(|a| a == "debug"), &debug::syslog, &text);
+        ignore(reason)
+    })?;
     let service = item_text(pamh, PAM_SERVICE).unwrap_or_default();
     if !openhello_auth_proto::valid_service(&service) {
         return Err(ignore(Reason::ServiceDenied));
@@ -572,10 +572,14 @@ unsafe fn with_probes<T>(pamh: *mut c_void, use_probes: impl FnOnce(&session::Pr
     use_probes(&probes)
 }
 
-unsafe fn local_session_allowed(pamh: *mut c_void) -> Result<(), Reason> {
-    let locality = with_probes(pamh, session::locate);
+unsafe fn local_session_allowed(pamh: *mut c_void, uid: u32) -> Result<(), Reason> {
     let service = item_text(pamh, PAM_SERVICE).unwrap_or_default();
-    permitted(locality, &service)
+    with_probes(pamh, |probes| {
+        if session::remote_session_open(probes, uid) {
+            return Err(Reason::RemoteSessionOpen);
+        }
+        permitted(session::locate(probes), &service)
+    })
 }
 
 unsafe fn login_manager_helper(pamh: *mut c_void) -> bool {
