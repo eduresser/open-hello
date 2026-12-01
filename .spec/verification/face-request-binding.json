@@ -1,0 +1,11 @@
+{
+  "feature": "face-request-binding",
+  "timestamp": "2026-12-01T21:34:38.758Z",
+  "gitRev": "c4f3505",
+  "command": "cargo test",
+  "reporter": "exitcode",
+  "exitCode": 101,
+  "testsParsed": 0,
+  "results": {},
+  "principles": {}
+}
