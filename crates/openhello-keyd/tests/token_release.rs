@@ -145,7 +145,7 @@ impl Served {
         self.grant(uid());
         let (status, body) = self.release(true);
         assert_eq!(status, TOKEN_OK);
-        let (_, secret) = split_release_reply(&body).unwrap();
+        let (_, _, secret) = split_release_reply(&body).unwrap();
         secret.to_vec()
     }
 }
@@ -220,9 +220,10 @@ fn the_secret_is_released_once_and_only_against_a_fresh_ticket_for_that_user() {
     let mut client = served.client(true);
     let (status, body) = served.release_on(&mut client);
     assert_eq!(status, TOKEN_OK);
-    let (signature, secret) = split_release_reply(&body).unwrap();
+    let (signature, state, secret) = split_release_reply(&body).unwrap();
     assert_eq!(signature.len(), SIGNATURE_LEN);
     assert!(verifies(&rig, signature));
+    assert_eq!(state, openhello_auth_proto::RELEASE_SECRET);
     assert_eq!(secret, PASSWORD.as_bytes());
 
     assert_eq!(
@@ -313,7 +314,7 @@ fn the_password_never_reaches_non_root_replies_logs_or_the_store() {
     served.grant(uid());
     let (status, body) = served.release_on(&mut outsider);
     assert_eq!(status, TOKEN_OK);
-    assert_eq!(split_release_reply(&body).unwrap().1, b"");
+    assert_eq!(split_release_reply(&body).unwrap().2, b"");
     assert_eq!(served.released_with_fresh_grant(), PASSWORD.as_bytes());
     assert_eq!(
         served.seal(true, OTHER_UID, PASSWORD.as_bytes()),
@@ -343,13 +344,49 @@ fn a_changed_shadow_entry_withholds_and_discards_the_secret() {
     served.grant(uid());
     let (status, body) = served.release(true);
     assert_eq!(status, TOKEN_OK, "the face still signs in alone");
-    let (signature, secret) = split_release_reply(&body).unwrap();
+    let (signature, state, secret) = split_release_reply(&body).unwrap();
     assert!(verifies(&rig, signature));
+    assert_eq!(
+        state,
+        openhello_auth_proto::RELEASE_NONE,
+        "a stale password is discarded, not withheld: the face still signs in alone (AC-080)"
+    );
     assert!(secret.is_empty());
     assert!(!secret_dir(&rig).exists(), "the stale secret is gone");
 
     std::fs::write(shadow_path(&rig), shadow_line("saltsalt")).unwrap();
     assert_eq!(served.released_with_fresh_grant(), b"");
+}
+
+// @spec:AC-107
+#[test]
+fn a_damaged_secret_is_withheld_distinctly_from_no_secret_ever_being_held() {
+    let rig = rig();
+    let served = served(&rig);
+    assert_eq!(served.seal(true, uid(), PASSWORD.as_bytes()), TOKEN_OK);
+    let secret_file = secret_dir(&rig).join("secret.bin");
+    let mut stored = std::fs::read(&secret_file).unwrap();
+    stored[0] ^= 0xff;
+    std::fs::write(&secret_file, &stored).unwrap();
+
+    let lines = Arc::new(Lines::default());
+    logging::configure(Level::Trace, lines.clone());
+
+    served.grant(uid());
+    let (status, body) = served.release(true);
+    assert_eq!(status, TOKEN_OK, "the face match itself still succeeds");
+    let (signature, state, secret) = split_release_reply(&body).unwrap();
+    assert!(verifies(&rig, signature));
+    assert_eq!(
+        state,
+        openhello_auth_proto::RELEASE_WITHHELD,
+        "a damaged secret must be distinguishable from no secret ever being held"
+    );
+    assert!(secret.is_empty());
+
+    logging::set_level(Level::Info);
+    let logged = lines.0.lock().unwrap().join("\n");
+    assert!(logged.contains("token-release-withheld"));
 }
 
 #[test]
@@ -368,7 +405,13 @@ fn a_non_root_peer_gets_the_same_reply_shape_with_or_without_a_secret() {
     assert_eq!(served.seal(true, uid(), PASSWORD.as_bytes()), TOKEN_OK);
     let with = shape(&served);
 
-    assert_eq!(without, (SIGNATURE_LEN + 2, vec![0, 0]));
+    assert_eq!(
+        without,
+        (
+            SIGNATURE_LEN + 1 + 2,
+            [vec![openhello_auth_proto::RELEASE_NONE], vec![0, 0]].concat()
+        )
+    );
     assert_eq!(with, without);
     assert_eq!(served.released_with_fresh_grant(), PASSWORD.as_bytes());
 }

@@ -322,7 +322,7 @@ unsafe fn authenticate(pamh: *mut c_void, args: &[String]) -> Result<Exit, Exit>
                 &signed.signature,
             ) =>
         {
-            Ok(hand_over(pamh, &signed.secret))
+            Ok(hand_over(pamh, signed.released))
         }
         Ok(_) => Err(refuse(Reason::SignatureInvalid)),
         Err(SignError::Refused) => Err(refuse(Reason::FaceRefused)),
@@ -331,22 +331,35 @@ unsafe fn authenticate(pamh: *mut c_void, args: &[String]) -> Result<Exit, Exit>
 }
 
 // The password module after us must verify a released password, so the face alone does not grant then.
-unsafe fn hand_over(pamh: *mut c_void, secret: &[u8]) -> Exit {
-    let Some(token) = released_token(secret) else {
-        return granted();
+// A withheld or unusable secret must not fall back to granting on the face alone either (AC-107).
+unsafe fn hand_over(pamh: *mut c_void, released: challenge::Released) -> Exit {
+    hand_over_with(released, |token| store_released_token(pamh, token))
+}
+
+fn hand_over_with(released: challenge::Released, store: impl FnOnce(&[u8]) -> bool) -> Exit {
+    let secret = match released {
+        challenge::Released::None => return granted(),
+        challenge::Released::Withheld => return ignore(Reason::ReleaseWithheld),
+        challenge::Released::Secret(secret) => secret,
     };
+    let Some(token) = released_token(&secret) else {
+        return ignore(Reason::ReleaseFailed);
+    };
+    if store(&token) {
+        ignore(Reason::Released)
+    } else {
+        ignore(Reason::ReleaseFailed)
+    }
+}
+
+unsafe fn store_released_token(pamh: *mut c_void, token: &[u8]) -> bool {
     let marked = pam_set_data(
         pamh,
         RELEASED_DATA.as_ptr(),
         (&RELEASED_MARK as *const u8).cast_mut().cast(),
         None,
     );
-    if marked != PAM_SUCCESS
-        || pam_set_item(pamh, PAM_AUTHTOK, token.as_ptr().cast()) != PAM_SUCCESS
-    {
-        return granted();
-    }
-    ignore(Reason::Released)
+    marked == PAM_SUCCESS && pam_set_item(pamh, PAM_AUTHTOK, token.as_ptr().cast()) == PAM_SUCCESS
 }
 
 struct Captured {
@@ -833,6 +846,29 @@ mod tests {
     fn the_module_waits_for_the_daemon_verdict_and_the_total_budget_covers_the_signature() {
         assert!(VERIFY_TIMEOUT > FACE_ATTEMPT_BUDGET + FACE_DECISION_BUDGET);
         assert!(BUDGET >= VERIFY_TIMEOUT + SIGN_TIMEOUT);
+    }
+
+    // @spec:AC-107
+    #[test]
+    fn a_withheld_secret_or_a_failed_local_hand_over_never_grants_on_the_face_alone() {
+        use super::challenge::Released;
+        use super::{hand_over_with, PAM_IGNORE, PAM_SUCCESS};
+        use zeroize::Zeroizing;
+
+        let no_secret = hand_over_with(Released::None, |_| true);
+        assert_eq!(no_secret.code, PAM_SUCCESS);
+
+        let withheld = hand_over_with(Released::Withheld, |_| true);
+        assert_eq!(withheld.code, PAM_IGNORE);
+        assert_eq!(withheld.reason, Reason::ReleaseWithheld);
+
+        let store_failed = hand_over_with(Released::Secret(Zeroizing::new(b"pwd".to_vec())), |_| false);
+        assert_eq!(store_failed.code, PAM_IGNORE);
+        assert_eq!(store_failed.reason, Reason::ReleaseFailed);
+
+        let store_succeeded = hand_over_with(Released::Secret(Zeroizing::new(b"pwd".to_vec())), |_| true);
+        assert_eq!(store_succeeded.code, PAM_IGNORE);
+        assert_eq!(store_succeeded.reason, Reason::Released);
     }
 
     #[test]

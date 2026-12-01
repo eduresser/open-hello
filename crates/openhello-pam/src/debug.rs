@@ -18,11 +18,13 @@ pub enum Reason {
     AlreadyDecided,
     Success,
     Released,
+    ReleaseWithheld,
+    ReleaseFailed,
 }
 
 impl Reason {
     #[cfg(test)]
-    pub const ALL: [Reason; 16] = [
+    pub const ALL: [Reason; 18] = [
         Reason::Remote,
         Reason::NotLocal,
         Reason::RemoteSessionOpen,
@@ -39,6 +41,8 @@ impl Reason {
         Reason::AlreadyDecided,
         Reason::Success,
         Reason::Released,
+        Reason::ReleaseWithheld,
+        Reason::ReleaseFailed,
     ];
 
     pub fn code(self) -> &'static str {
@@ -59,6 +63,8 @@ impl Reason {
             Reason::AlreadyDecided => "already-decided",
             Reason::Success => "success",
             Reason::Released => "released",
+            Reason::ReleaseWithheld => "release-withheld",
+            Reason::ReleaseFailed => "release-failed",
         }
     }
 }
