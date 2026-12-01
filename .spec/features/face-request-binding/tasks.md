@@ -44,7 +44,7 @@
 - Notes: settles ASM-031 on the VMs listed in the VM test workflow memory. Runs after T-094 (shared files).
 - Effort: medium
 
-## T-096 — Ticket bound to the PAM challenge [pending]
+## T-096 — Ticket bound to the PAM challenge [done]
 - Refs: US-032, AC-111
 - Files: crates/openhello-ticket/src/lib.rs, crates/openhellod/src/ticket_client.rs, crates/openhellod/src/core.rs, crates/openhellod/src/dbus_service.rs, crates/openhello-keyd/src/protector.rs, crates/openhello-keyd/src/token_socket.rs, crates/openhello-pam/src/challenge.rs, crates/openhello-keyd/tests/token_release.rs
 - Notes: VerifyForSignIn takes the challenge digest; the ticket carries it; keyd grants only for that digest.
