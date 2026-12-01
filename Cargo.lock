@@ -3469,6 +3469,7 @@ version = "1.0.3"
 dependencies = [
  "libc",
  "openhello-auth-proto",
+ "openhello-ticket",
  "p256",
  "tempfile",
  "zbus",

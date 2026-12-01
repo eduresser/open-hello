@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -10,10 +10,18 @@ type HmacSha256 = Hmac<Sha256>;
 
 pub const DEFAULT_TTL_MS: u64 = 5_000;
 pub const KEY_LEN: usize = 32;
+pub const CHALLENGE_DIGEST_LEN: usize = 32;
 const NONCE_LEN: usize = 16;
 const MAC_LEN: usize = 32;
-const BODY_LEN: usize = 4 + NONCE_LEN + 8;
+const CHALLENGE_FLAG_LEN: usize = 1;
+const BODY_LEN: usize = 4 + NONCE_LEN + 8 + CHALLENGE_FLAG_LEN + CHALLENGE_DIGEST_LEN;
 pub const TICKET_LEN: usize = BODY_LEN + MAC_LEN;
+
+/// Digest a PAM challenge into the fixed-size value a ticket binds to (AC-111). The same
+/// function must run on both the issuing (openhellod) and consuming (keyd) side.
+pub fn challenge_digest(challenge: &[u8]) -> [u8; CHALLENGE_DIGEST_LEN] {
+    Sha256::digest(challenge).into()
+}
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum TicketError {
@@ -77,11 +85,18 @@ impl std::fmt::Debug for TicketKey {
     }
 }
 
+const EXPIRY_OFFSET: usize = 4 + NONCE_LEN;
+const FLAG_OFFSET: usize = EXPIRY_OFFSET + 8;
+const CHALLENGE_OFFSET: usize = FLAG_OFFSET + CHALLENGE_FLAG_LEN;
+const NO_CHALLENGE: u8 = 0;
+const HAS_CHALLENGE: u8 = 1;
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Ticket {
     uid: u32,
     nonce: [u8; NONCE_LEN],
     expiry_ms: u64,
+    challenge: Option<[u8; CHALLENGE_DIGEST_LEN]>,
     mac: [u8; MAC_LEN],
 }
 
@@ -94,9 +109,13 @@ impl Ticket {
         self.expiry_ms
     }
 
+    pub fn challenge_digest(&self) -> Option<&[u8; CHALLENGE_DIGEST_LEN]> {
+        self.challenge.as_ref()
+    }
+
     pub fn encode(&self) -> [u8; TICKET_LEN] {
         let mut out = [0u8; TICKET_LEN];
-        out[..BODY_LEN].copy_from_slice(&body(self.uid, &self.nonce, self.expiry_ms));
+        out[..BODY_LEN].copy_from_slice(&body(self.uid, &self.nonce, self.expiry_ms, self.challenge.as_ref()));
         out[BODY_LEN..].copy_from_slice(&self.mac);
         out
     }
@@ -105,16 +124,26 @@ impl Ticket {
         if bytes.len() != TICKET_LEN {
             return Err(TicketError::Malformed);
         }
-        Ok(Self {
-            uid: u32::from_be_bytes(bytes[..4].try_into().map_err(|_| TicketError::Malformed)?),
-            nonce: bytes[4..4 + NONCE_LEN]
-                .try_into()
-                .map_err(|_| TicketError::Malformed)?,
-            expiry_ms: u64::from_be_bytes(
-                bytes[4 + NONCE_LEN..BODY_LEN]
+        let challenge = match bytes[FLAG_OFFSET] {
+            NO_CHALLENGE => None,
+            HAS_CHALLENGE => Some(
+                bytes[CHALLENGE_OFFSET..BODY_LEN]
                     .try_into()
                     .map_err(|_| TicketError::Malformed)?,
             ),
+            _ => return Err(TicketError::Malformed),
+        };
+        Ok(Self {
+            uid: u32::from_be_bytes(bytes[..4].try_into().map_err(|_| TicketError::Malformed)?),
+            nonce: bytes[4..EXPIRY_OFFSET]
+                .try_into()
+                .map_err(|_| TicketError::Malformed)?,
+            expiry_ms: u64::from_be_bytes(
+                bytes[EXPIRY_OFFSET..FLAG_OFFSET]
+                    .try_into()
+                    .map_err(|_| TicketError::Malformed)?,
+            ),
+            challenge,
             mac: bytes[BODY_LEN..]
                 .try_into()
                 .map_err(|_| TicketError::Malformed)?,
@@ -130,11 +159,23 @@ impl std::fmt::Debug for Ticket {
     }
 }
 
-fn body(uid: u32, nonce: &[u8; NONCE_LEN], expiry_ms: u64) -> [u8; BODY_LEN] {
+fn body(
+    uid: u32,
+    nonce: &[u8; NONCE_LEN],
+    expiry_ms: u64,
+    challenge: Option<&[u8; CHALLENGE_DIGEST_LEN]>,
+) -> [u8; BODY_LEN] {
     let mut out = [0u8; BODY_LEN];
     out[..4].copy_from_slice(&uid.to_be_bytes());
-    out[4..4 + NONCE_LEN].copy_from_slice(nonce);
-    out[4 + NONCE_LEN..].copy_from_slice(&expiry_ms.to_be_bytes());
+    out[4..EXPIRY_OFFSET].copy_from_slice(nonce);
+    out[EXPIRY_OFFSET..FLAG_OFFSET].copy_from_slice(&expiry_ms.to_be_bytes());
+    match challenge {
+        Some(digest) => {
+            out[FLAG_OFFSET] = HAS_CHALLENGE;
+            out[CHALLENGE_OFFSET..].copy_from_slice(digest);
+        }
+        None => out[FLAG_OFFSET] = NO_CHALLENGE,
+    }
     out
 }
 
@@ -165,12 +206,30 @@ impl<C: Clock> Issuer<C> {
     }
 
     pub fn issue(&self, uid: u32) -> Result<Ticket, TicketError> {
+        self.issue_with_challenge(uid, None)
+    }
+
+    /// Binds the ticket to the PAM challenge it was matched for (AC-111); keyd will only let the
+    /// resulting grant sign that same challenge.
+    pub fn issue_for_challenge(
+        &self,
+        uid: u32,
+        challenge_digest: [u8; CHALLENGE_DIGEST_LEN],
+    ) -> Result<Ticket, TicketError> {
+        self.issue_with_challenge(uid, Some(challenge_digest))
+    }
+
+    fn issue_with_challenge(
+        &self,
+        uid: u32,
+        challenge: Option<[u8; CHALLENGE_DIGEST_LEN]>,
+    ) -> Result<Ticket, TicketError> {
         let mut nonce = [0u8; NONCE_LEN];
         getrandom::getrandom(&mut nonce).map_err(|_| TicketError::Entropy)?;
         let expiry_ms = self.clock.now_ms().saturating_add(self.ttl_ms);
         let mac = self
             .key
-            .mac(&body(uid, &nonce, expiry_ms))
+            .mac(&body(uid, &nonce, expiry_ms, challenge.as_ref()))
             .finalize()
             .into_bytes()
             .into();
@@ -178,6 +237,7 @@ impl<C: Clock> Issuer<C> {
             uid,
             nonce,
             expiry_ms,
+            challenge,
             mac,
         })
     }
@@ -206,12 +266,15 @@ impl<C: Clock> Verifier<C> {
 
     // Consumed only after every check passes, so a refused attempt never burns a valid nonce.
     pub fn verify(&mut self, bytes: &[u8], expected_uid: u32) -> Result<(), TicketError> {
-        let ticket = Ticket::decode(bytes)?;
-        let signed = body(ticket.uid, &ticket.nonce, ticket.expiry_ms);
+        if bytes.len() != TICKET_LEN {
+            return Err(TicketError::Malformed);
+        }
+        let (body_bytes, mac_bytes) = bytes.split_at(BODY_LEN);
         self.key
-            .mac(&signed)
-            .verify_slice(&ticket.mac)
+            .mac(body_bytes)
+            .verify_slice(mac_bytes)
             .map_err(|_| TicketError::InvalidMac)?;
+        let ticket = Ticket::decode(bytes)?;
         if ticket.uid != expected_uid {
             return Err(TicketError::UidMismatch);
         }
@@ -409,6 +472,41 @@ mod tests {
         clock.advance(DEFAULT_TTL_MS);
         verifier.purge_expired(clock.now_ms());
         assert_eq!(verifier.tracked_nonces(), 0);
+    }
+
+    // @spec:AC-111
+    #[test]
+    fn a_ticket_carries_its_bound_challenge_digest_and_tampering_with_it_invalidates_the_mac() {
+        let (issuer, mut verifier, _) = pair();
+        let digest = challenge_digest(b"request-a-challenge");
+        let ticket = issuer.issue_for_challenge(UID, digest).unwrap();
+        assert_eq!(ticket.challenge_digest(), Some(&digest));
+        assert!(verifier.verify(&ticket.encode(), UID).is_ok());
+
+        let mut tampered_digest = issuer.issue_for_challenge(UID, digest).unwrap().encode();
+        tampered_digest[CHALLENGE_OFFSET] ^= 0x01;
+        assert_eq!(
+            verifier.verify(&tampered_digest, UID),
+            Err(TicketError::InvalidMac)
+        );
+
+        let mut tampered_flag = issuer.issue_for_challenge(UID, digest).unwrap().encode();
+        tampered_flag[FLAG_OFFSET] ^= 0x01;
+        assert_eq!(
+            verifier.verify(&tampered_flag, UID),
+            Err(TicketError::InvalidMac)
+        );
+
+        let plain = issuer.issue(UID).unwrap();
+        assert_eq!(plain.challenge_digest(), None);
+        assert!(verifier.verify(&plain.encode(), UID).is_ok());
+    }
+
+    #[test]
+    fn challenge_digest_is_deterministic_and_sensitive_to_its_input() {
+        assert_eq!(challenge_digest(b"same"), challenge_digest(b"same"));
+        assert_ne!(challenge_digest(b"same"), challenge_digest(b"different"));
+        assert_eq!(challenge_digest(b"x").len(), CHALLENGE_DIGEST_LEN);
     }
 
     #[test]

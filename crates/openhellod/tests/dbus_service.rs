@@ -13,6 +13,8 @@ mod support {
 }
 use support::fake_sudo::{FakeSudo, Reads, Visudo, TUMBLEWEED_DEFAULTS};
 
+const CHALLENGE_DIGEST: [u8; openhello_ticket::CHALLENGE_DIGEST_LEN] = [0x7e; openhello_ticket::CHALLENGE_DIGEST_LEN];
+
 struct PrivateBus {
     daemon: Child,
     address: String,
@@ -255,7 +257,7 @@ fn another_user_cannot_verify_my_account_and_the_camera_stays_off() {
     let error = proxy(&conn).call::<_, _, bool>("Verify", &(other_uid,)).unwrap_err();
     assert!(error.to_string().contains("AuthFailed"), "{error}");
 
-    let error = proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(other_uid,)).unwrap_err();
+    let error = proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(other_uid, CHALLENGE_DIGEST.to_vec())).unwrap_err();
     assert!(error.to_string().contains("AuthFailed"), "{error}");
 }
 
@@ -1056,9 +1058,17 @@ fn unenrolled_service(bus: &PrivateBus) -> (zbus::blocking::Connection, Arc<Atom
 }
 
 fn sign_in_from_another_process(bus: &PrivateBus) -> String {
+    let digest = vec!["126"; CHALLENGE_DIGEST.len()].join(",");
     let out = Command::new("dbus-send")
         .arg(format!("--bus={}", bus.address))
-        .args(["--print-reply", "--dest=io.openhello.Biometrics1", "/io/openhello/Biometrics1", "io.openhello.Biometrics1.VerifyForSignIn", &format!("uint32:{}", my_uid())])
+        .args([
+            "--print-reply",
+            "--dest=io.openhello.Biometrics1",
+            "/io/openhello/Biometrics1",
+            "io.openhello.Biometrics1.VerifyForSignIn",
+            &format!("uint32:{}", my_uid()),
+            &format!("array:byte:{digest}"),
+        ])
         .output()
         .expect("dbus-send must be installed");
     format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
@@ -1070,13 +1080,13 @@ fn a_sign_in_process_reuses_its_match_once_then_needs_a_fresh_check_and_others_g
     let bus = PrivateBus::start();
     let (conn, captures) = enrolled_service(&bus);
     let uid = my_uid();
-    assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid,)).unwrap());
+    assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid, CHALLENGE_DIGEST.to_vec())).unwrap());
     let first = captures.load(Ordering::SeqCst);
     assert!(first > 0);
     let fresh = client(&bus);
-    assert!(proxy(&fresh).call::<_, _, bool>("VerifyForSignIn", &(uid,)).unwrap(), "a lock screen re-asking keeps its unlock once, even over a new connection from the same process");
+    assert!(proxy(&fresh).call::<_, _, bool>("VerifyForSignIn", &(uid, CHALLENGE_DIGEST.to_vec())).unwrap(), "a lock screen re-asking keeps its unlock once, even over a new connection from the same process");
     assert_eq!(captures.load(Ordering::SeqCst), first, "the one reuse does not touch the camera");
-    assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid,)).unwrap(), "once the reuse is spent, the next ask gets its own real check");
+    assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid, CHALLENGE_DIGEST.to_vec())).unwrap(), "once the reuse is spent, the next ask gets its own real check");
     let after_second_check = captures.load(Ordering::SeqCst);
     assert!(after_second_check > first, "the camera runs again once the earlier match has been spent");
     assert!(sign_in_from_another_process(&bus).contains("boolean true"));
@@ -1095,11 +1105,11 @@ fn a_match_older_than_the_window_is_no_longer_reusable() {
     let bus = PrivateBus::start();
     let (conn, captures) = enrolled_service_with_sign_in_cooldown(&bus, std::time::Duration::from_millis(80));
     let uid = my_uid();
-    assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid,)).unwrap());
+    assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid, CHALLENGE_DIGEST.to_vec())).unwrap());
     let first = captures.load(Ordering::SeqCst);
     assert!(first > 0);
     std::thread::sleep(std::time::Duration::from_millis(200));
-    assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid,)).unwrap(), "past the window, the owner is still signed in, just by a fresh check");
+    assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid, CHALLENGE_DIGEST.to_vec())).unwrap(), "past the window, the owner is still signed in, just by a fresh check");
     assert!(captures.load(Ordering::SeqCst) > first, "a stale match outside the window is never reused");
 }
 
@@ -1108,9 +1118,9 @@ fn a_refused_face_sends_that_process_to_the_password_without_the_camera() {
     let bus = PrivateBus::start();
     let (conn, captures) = unenrolled_service(&bus);
     let uid = my_uid();
-    assert!(!proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid,)).unwrap());
+    assert!(!proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid, CHALLENGE_DIGEST.to_vec())).unwrap());
     let first = captures.load(Ordering::SeqCst);
-    let again = proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid,)).unwrap_err().to_string();
+    let again = proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(uid, CHALLENGE_DIGEST.to_vec())).unwrap_err().to_string();
     assert!(again.contains("io.openhello.Error.AlreadyDecided"), "{again}");
     assert_eq!(captures.load(Ordering::SeqCst), first);
 }
@@ -1121,10 +1131,10 @@ fn a_refused_cross_uid_sign_in_request_never_poisons_the_callers_own_decision() 
     let bus = PrivateBus::start();
     let (conn, captures) = enrolled_service(&bus);
     let other_uid = my_uid() + 1;
-    let refusal = proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(other_uid,)).unwrap_err().to_string();
+    let refusal = proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(other_uid, CHALLENGE_DIGEST.to_vec())).unwrap_err().to_string();
     assert!(refusal.contains("AuthFailed"), "{refusal}");
     assert_eq!(captures.load(Ordering::SeqCst), 0, "a refused cross-uid request must never touch the camera");
-    assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(my_uid(),)).unwrap());
+    assert!(proxy(&conn).call::<_, _, bool>("VerifyForSignIn", &(my_uid(), CHALLENGE_DIGEST.to_vec())).unwrap());
     assert!(captures.load(Ordering::SeqCst) > 0, "the caller's own sign-in still reaches the camera");
 }
 

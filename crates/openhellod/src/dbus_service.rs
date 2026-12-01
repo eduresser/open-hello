@@ -248,10 +248,16 @@ impl Service {
         }
     }
 
-    async fn verify_caller(&self, uid: u32, conn: &Connection, header: &Header<'_>) -> Result<bool, ServiceError> {
+    async fn verify_caller(
+        &self,
+        uid: u32,
+        challenge: Option<[u8; openhello_ticket::CHALLENGE_DIGEST_LEN]>,
+        conn: &Connection,
+        header: &Header<'_>,
+    ) -> Result<bool, ServiceError> {
         let watch = CallerWatch::start(conn, header).await;
         let gone = watch.flag();
-        self.with_core(move |core| core.verify_cancellable(uid, &|| gone.load(Ordering::SeqCst))).await
+        self.with_core(move |core| core.verify_cancellable(uid, challenge, &|| gone.load(Ordering::SeqCst))).await
     }
 
     pub fn with_polkit_admin(mut self, store: PolkitAdminStore) -> Self {
@@ -512,22 +518,30 @@ impl Service {
         #[zbus(header)] header: Header<'_>,
     ) -> Result<bool, ServiceError> {
         self.authorize_own_uid_for(conn, &header, uid, "run a face check").await?;
-        self.verify_caller(uid, conn, &header).await
+        self.verify_caller(uid, None, conn, &header).await
     }
 
     async fn verify_for_sign_in(
         &self,
         uid: u32,
+        challenge_digest: Vec<u8>,
         #[zbus(connection)] conn: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> Result<bool, ServiceError> {
         self.authorize_own_uid_for(conn, &header, uid, "run a face check").await?;
+        let challenge_digest: [u8; openhello_ticket::CHALLENGE_DIGEST_LEN] =
+            challenge_digest.try_into().map_err(|_| {
+                ServiceError::from(fdo::Error::InvalidArgs(format!(
+                    "challenge digest must be {} bytes",
+                    openhello_ticket::CHALLENGE_DIGEST_LEN
+                )))
+            })?;
         let process = caller_process(conn, &header).await;
         match process.and_then(|p| self.recent_decision(p, uid)) {
             Some(true) => {
                 self.logger.log(Level::Info, "sign-in-match-reused", &[("uid", Value::Uid(uid))]);
                 self.with_core(move |core| {
-                    core.reissue_ticket(uid);
+                    core.reissue_ticket(uid, Some(challenge_digest));
                     Ok(())
                 })
                 .await?;
@@ -539,7 +553,7 @@ impl Service {
             }
             None => {}
         }
-        let verdict = self.verify_caller(uid, conn, &header).await?;
+        let verdict = self.verify_caller(uid, Some(challenge_digest), conn, &header).await?;
         if let Some(process) = process {
             self.remember_decision(process, uid, verdict);
         }

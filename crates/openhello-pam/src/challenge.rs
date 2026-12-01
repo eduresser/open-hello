@@ -36,6 +36,12 @@ pub struct Signed {
     pub released: Released,
 }
 
+/// Digests the per-attempt PAM challenge for the `VerifyForSignIn` call, so the ticket it
+/// produces is bound to this request and cannot be spent by a concurrent one (AC-111).
+pub fn challenge_digest(challenge: &[u8; CHALLENGE_LEN]) -> [u8; openhello_ticket::CHALLENGE_DIGEST_LEN] {
+    openhello_ticket::challenge_digest(challenge)
+}
+
 pub fn random_challenge() -> Option<[u8; CHALLENGE_LEN]> {
     let mut challenge = [0u8; CHALLENGE_LEN];
     let mut filled = 0;
@@ -157,6 +163,17 @@ mod tests {
 
     fn signing_key(seed: u8) -> SigningKey {
         SigningKey::from_slice(&[seed; 32]).unwrap()
+    }
+
+    // @spec:AC-111
+    #[test]
+    fn challenge_digest_is_the_same_function_keyd_uses_to_check_it() {
+        let challenge = [0x5cu8; CHALLENGE_LEN];
+        assert_eq!(
+            challenge_digest(&challenge),
+            openhello_ticket::challenge_digest(&challenge)
+        );
+        assert_ne!(challenge_digest(&challenge), challenge_digest(&[0x5du8; CHALLENGE_LEN]));
     }
 
     fn sign(key: &SigningKey, uid: u32, service: &str, challenge: &[u8; 32]) -> Vec<u8> {

@@ -642,13 +642,14 @@ impl Connection<'_> {
             return Err(self.violation("auth refused on this connection"));
         }
         self.auths += 1;
-        let Some(secret) = self.protectors.take_grant(uid) else {
+        let digest = openhello_ticket::challenge_digest(&challenge);
+        let Some(secret) = self.protectors.take_grant_for_challenge(uid, &digest) else {
             log(
                 Level::Warn,
                 "token-auth-refused",
                 &[
                     ("uid", Value::Uid(uid)),
-                    ("reason", Value::Label("no grant")),
+                    ("reason", Value::Label("no grant for this challenge")),
                 ],
             );
             return Err(TOKEN_REFUSED);

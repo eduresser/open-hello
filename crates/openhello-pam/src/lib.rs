@@ -300,9 +300,11 @@ unsafe fn authenticate(pamh: *mut c_void, args: &[String]) -> Result<Exit, Exit>
         &_signals.describe(),
     );
     let challenge = challenge::random_challenge().ok_or(ignore(Reason::KeydUnavailable))?;
+    let challenge_digest = challenge::challenge_digest(&challenge);
     let remaining = || BUDGET.saturating_sub(started.elapsed());
     match verify_face(
         uid,
+        challenge_digest,
         settings.bus_address.clone(),
         remaining().saturating_sub(SIGN_TIMEOUT).min(VERIFY_TIMEOUT),
     ) {
@@ -527,11 +529,16 @@ enum FaceVerdict {
     AlreadyDecided,
 }
 
-fn verify_face(uid: u32, bus_address: Option<String>, timeout: Duration) -> Option<FaceVerdict> {
+fn verify_face(
+    uid: u32,
+    challenge_digest: [u8; openhello_ticket::CHALLENGE_DIGEST_LEN],
+    bus_address: Option<String>,
+    timeout: Duration,
+) -> Option<FaceVerdict> {
     let link = SharedConnection::default();
     let worker = link.clone();
     let verdict = within(timeout, move || {
-        call_verify(uid, bus_address.as_deref(), &worker)
+        call_verify(uid, &challenge_digest, bus_address.as_deref(), &worker)
     })
     .flatten();
     if verdict.is_none() {
@@ -543,11 +550,16 @@ fn verify_face(uid: u32, bus_address: Option<String>, timeout: Duration) -> Opti
     verdict
 }
 
-fn call_verify(uid: u32, bus_address: Option<&str>, link: &SharedConnection) -> Option<FaceVerdict> {
+fn call_verify(
+    uid: u32,
+    challenge_digest: &[u8; openhello_ticket::CHALLENGE_DIGEST_LEN],
+    bus_address: Option<&str>,
+    link: &SharedConnection,
+) -> Option<FaceVerdict> {
     let connection = connect_bus(bus_address)?;
     *link.lock().ok()? = Some(connection.clone());
     let proxy = zbus::blocking::Proxy::new(&connection, BUS_NAME, OBJECT_PATH, BUS_NAME).ok()?;
-    match proxy.call::<_, _, bool>("VerifyForSignIn", &(uid,)) {
+    match proxy.call::<_, _, bool>("VerifyForSignIn", &(uid, challenge_digest.to_vec())) {
         Ok(true) => Some(FaceVerdict::Match),
         Ok(false) => Some(FaceVerdict::NoMatch),
         Err(zbus::Error::MethodError(name, _, _)) if name.as_str() == ALREADY_DECIDED => Some(FaceVerdict::AlreadyDecided),
