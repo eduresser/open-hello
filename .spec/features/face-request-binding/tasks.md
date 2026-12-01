@@ -50,7 +50,7 @@
 - Notes: VerifyForSignIn takes the challenge digest; the ticket carries it; keyd grants only for that digest.
 - Effort: high
 
-## T-097 — openhellod: per-uid attempt budget across requests [pending]
+## T-097 — openhellod: per-uid attempt budget across requests [done]
 - Refs: US-032, AC-112
 - Files: crates/openhellod/src/core.rs, crates/openhellod/tests/dbus_service.rs
 - Notes: in-memory sliding window, no persistence (attempt policy: no persistent lockout). Settles ASM-032.
