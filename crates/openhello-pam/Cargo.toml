@@ -3,6 +3,7 @@ name = "openhello-pam"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version = "1.81"
 
 [lib]
 name = "pam_openhello"

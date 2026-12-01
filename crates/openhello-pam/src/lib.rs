@@ -50,15 +50,23 @@ fn interrupted() -> bool {
     INTERRUPTION.load(Ordering::SeqCst) != 0
 }
 
+static SIGNAL_GUARD_LOCK: Mutex<()> = Mutex::new(());
+
 struct SignalGuard {
     previous: Vec<(c_int, libc::sigaction)>,
     mask: libc::sigset_t,
     interrupt_was_blocked: bool,
     interrupt_prior: &'static str,
+    _serialized: std::sync::MutexGuard<'static, ()>,
 }
 
 impl SignalGuard {
+    // sigaction/pthread_sigmask are process-wide in POSIX: this lock is what makes
+    // "scoped per transaction" true when a host runs two PAM transactions concurrently.
     fn engage() -> Self {
+        let _serialized = SIGNAL_GUARD_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         INTERRUPTION.store(0, Ordering::SeqCst);
         let (mask, interrupt_was_blocked) = unsafe { unblock_handled_signals() };
         let previous: Vec<(c_int, libc::sigaction)> = HANDLED_SIGNALS
@@ -82,6 +90,7 @@ impl SignalGuard {
             mask,
             interrupt_was_blocked,
             interrupt_prior,
+            _serialized,
         }
     }
 
@@ -165,6 +174,30 @@ extern "C" {
     ) -> c_int;
 }
 
+static MODULE_PINNED: std::sync::Once = std::sync::Once::new();
+
+// Leaks the module's own mapping on purpose (RTLD_NODELETE): a worker thread still
+// running when dlclose would otherwise unmap us must not jump into freed memory.
+unsafe fn pin_module_resident() {
+    MODULE_PINNED.call_once(|| {
+        let anchor = pin_module_resident as *const () as *const c_void;
+        let mut info: libc::Dl_info = std::mem::zeroed();
+        if libc::dladdr(anchor, &mut info) != 0 && !info.dli_fname.is_null() {
+            libc::dlopen(info.dli_fname, libc::RTLD_NOW | libc::RTLD_NODELETE);
+        }
+    });
+}
+
+unsafe fn panic_fallback(pamh: *mut c_void) -> c_int {
+    let service = item_text(pamh, PAM_SERVICE).unwrap_or_default();
+    debug::syslog(&format!("reason=internal-panic service={service}"));
+    PAM_IGNORE
+}
+
+fn catch_panic(f: impl FnOnce() -> c_int, fallback: impl FnOnce() -> c_int) -> c_int {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| fallback())
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn pam_sm_authenticate(
     pamh: *mut c_void,
@@ -172,6 +205,14 @@ pub unsafe extern "C" fn pam_sm_authenticate(
     argc: c_int,
     argv: *const *const c_char,
 ) -> c_int {
+    catch_panic(
+        || authenticate_entry(pamh, argc, argv),
+        || panic_fallback(pamh),
+    )
+}
+
+unsafe fn authenticate_entry(pamh: *mut c_void, argc: c_int, argv: *const *const c_char) -> c_int {
+    pin_module_resident();
     let args = arguments(argc, argv);
     forget_captured(pamh);
     if args.iter().any(|a| a == CAPTURE_ARG) {
@@ -499,14 +540,25 @@ fn registered_key(args: &[String], uid: u32) -> Result<p256::ecdsa::VerifyingKey
     })
 }
 
+fn spawn_detached<F>(work: F) -> std::io::Result<std::thread::JoinHandle<()>>
+where
+    F: FnOnce() + Send + 'static,
+{
+    std::thread::Builder::new().spawn(work)
+}
+
+fn after_spawn<T>(spawned: std::io::Result<T>) -> Option<T> {
+    spawned.ok()
+}
+
 fn within<T: Send + 'static>(
     timeout: Duration,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
     let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    after_spawn(spawn_detached(move || {
         let _ = sender.send(work());
-    });
+    }))?;
     let deadline = Instant::now() + timeout;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -646,6 +698,19 @@ pub unsafe extern "C" fn pam_sm_setcred(
     argc: c_int,
     argv: *const *const c_char,
 ) -> c_int {
+    catch_panic(
+        || setcred_entry(pamh, flags, argc, argv),
+        || panic_fallback(pamh),
+    )
+}
+
+unsafe fn setcred_entry(
+    pamh: *mut c_void,
+    flags: c_int,
+    argc: c_int,
+    argv: *const *const c_char,
+) -> c_int {
+    pin_module_resident();
     let args = arguments(argc, argv);
     if !args.iter().any(|a| a == CAPTURE_ARG) {
         return PAM_IGNORE;
@@ -732,9 +797,11 @@ unsafe fn wait_connected(fd: c_int, timeout: Duration) -> bool {
 
 fn bus_name_owned(address: Option<String>, timeout: Duration) -> bool {
     let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let Some(_handle) = after_spawn(spawn_detached(move || {
         let _ = sender.send(name_has_owner(address.as_deref()));
-    });
+    })) else {
+        return false;
+    };
     receiver.recv_timeout(timeout).unwrap_or(false)
 }
 
@@ -897,5 +964,88 @@ mod tests {
     fn unknown_users_have_no_uid() {
         assert!(super::uid_of("root") == Some(0));
         assert!(super::uid_of("openhello-no-such-user").is_none());
+    }
+
+    // @spec:AC-113
+    #[test]
+    fn a_thread_that_failed_to_spawn_is_treated_as_unavailable_not_a_panic() {
+        let failed: std::io::Result<()> = Err(std::io::Error::from_raw_os_error(libc::EAGAIN));
+        assert!(super::after_spawn(failed).is_none());
+        let succeeded: std::io::Result<()> = Ok(());
+        assert_eq!(super::after_spawn(succeeded), Some(()));
+    }
+
+    // @spec:AC-113
+    #[test]
+    fn within_returns_the_result_when_the_worker_finishes_in_time() {
+        let value = super::within(std::time::Duration::from_secs(1), || 42);
+        assert_eq!(value, Some(42));
+    }
+
+    // @spec:AC-113 @spec:AC-115
+    #[test]
+    fn within_gives_up_without_blocking_once_the_timeout_elapses() {
+        let value = super::within(std::time::Duration::from_millis(20), || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            42
+        });
+        assert_eq!(value, None);
+    }
+
+    // @spec:AC-114
+    #[test]
+    fn a_panic_inside_the_guarded_closure_is_caught_and_the_fallback_runs_instead_of_unwinding() {
+        let ran_fallback = std::cell::Cell::new(false);
+        let code = super::catch_panic(
+            || panic!("simulated internal panic"),
+            || {
+                ran_fallback.set(true);
+                super::PAM_IGNORE
+            },
+        );
+        assert_eq!(code, super::PAM_IGNORE);
+        assert!(ran_fallback.get());
+    }
+
+    // @spec:AC-114
+    #[test]
+    fn a_closure_that_does_not_panic_is_unaffected_by_the_guard() {
+        let code = super::catch_panic(|| super::PAM_SUCCESS, || super::PAM_IGNORE);
+        assert_eq!(code, super::PAM_SUCCESS);
+    }
+
+    // @spec:AC-115
+    #[test]
+    fn pinning_the_module_resident_is_idempotent_and_never_panics() {
+        unsafe {
+            super::pin_module_resident();
+            super::pin_module_resident();
+        }
+    }
+
+    // @spec:AC-115
+    #[test]
+    fn concurrent_signal_guards_serialize_instead_of_racing() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let overlapping = Arc::new(AtomicUsize::new(0));
+        let max_overlap = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let overlapping = overlapping.clone();
+            let max_overlap = max_overlap.clone();
+            handles.push(std::thread::spawn(move || {
+                let _guard = super::SignalGuard::engage();
+                let now = overlapping.fetch_add(1, Ordering::SeqCst) + 1;
+                max_overlap.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                overlapping.fetch_sub(1, Ordering::SeqCst);
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(max_overlap.load(Ordering::SeqCst), 1);
     }
 }
