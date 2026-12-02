@@ -75,7 +75,7 @@ As a user installing from source, I want the build to run as me and the install 
 | ID | Assumption | Status | Resolution |
 |---|---|---|---|
 | ASM-046 | The owner creates a dedicated GPG signing key and stores it as a secret of a protected GitHub environment with required reviewers | open | — |
-| ASM-047 | nfpm can sign deb, rpm and Arch packages in one run with the same key | open | — |
+| ASM-047 | nfpm can sign deb, rpm and Arch packages in one run with the same key | invalidated | nfpm 2.48 signs deb and rpm (`signature.key_file`) but has no Arch signature; `scripts/sign-release.sh` adds the detached `.pkg.tar.zst.sig` pacman checks next to a local package, plus `SHA256SUMS.asc`, with the same key. apt never checks a local `.deb` signature, so for Debian/Ubuntu the check is `SHA256SUMS.asc` until a signed apt repository exists (2026-12-02). |
 
 ## Open questions
 

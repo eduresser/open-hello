@@ -16,17 +16,28 @@ jobs:
     runs-on: ubuntu-latest
     # Oldest glibc among supported distros (AlmaLinux/RHEL 9, 2.34): binaries built here also run on every newer one.
     container: almalinux:9
+    # Protected environment: the signing key is released only after a required reviewer approves the run.
+    environment: release
     steps:
       - name: Install build tools
         run: |
           dnf install -y --setopt=install_weak_deps=False \
-            gcc git pkgconf-pkg-config fontconfig-devel freetype-devel pam binutils tar gzip findutils unzip
+            gcc git gnupg2 pkgconf-pkg-config fontconfig-devel freetype-devel pam binutils tar gzip findutils unzip
           curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           dnf install -y "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm-${NFPM_VERSION}-1.x86_64.rpm"
       - uses: actions/checkout@v4
-      - name: Build packages
-        run: scripts/package.sh "${{ github.event.release.tag_name }}"
+      - name: Build and sign packages
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          SIGNING_KEY: ${{ secrets.OPENHELLO_SIGNING_KEY }}
+          NFPM_PASSPHRASE: ${{ secrets.OPENHELLO_SIGNING_PASSPHRASE }}
+        run: |
+          [ -n "$SIGNING_KEY" ] || { echo "OPENHELLO_SIGNING_KEY is not set: refusing to release unsigned packages" >&2; exit 1; }
+          export OPENHELLO_SIGNING_KEY="$RUNNER_TEMP/signing-key.asc"
+          (umask 077 && printf '%s\n' "$SIGNING_KEY" > "$OPENHELLO_SIGNING_KEY")
+          scripts/package.sh "$TAG"
+          rm -f "$OPENHELLO_SIGNING_KEY"
       - uses: actions/upload-artifact@v4
         with:
           name: packages
@@ -34,7 +45,10 @@ jobs:
             dist/*.deb
             dist/*.rpm
             dist/*.pkg.tar.zst
+            dist/*.pkg.tar.zst.sig
             dist/SHA256SUMS
+            dist/SHA256SUMS.asc
+            dist/openhello-signing-key.asc
 
   install-test:
     needs: build
@@ -48,12 +62,12 @@ jobs:
           - {image: "ubuntu:22.04", install: "apt-get update && apt-get install -y ./dist/openhello_*.deb"}
           - {image: "ubuntu:24.04", install: "apt-get update && apt-get install -y ./dist/openhello_*.deb"}
           - {image: "ubuntu:26.04", install: "apt-get update && apt-get install -y ./dist/openhello_*.deb"}
-          - {image: "registry.fedoraproject.org/fedora-minimal:latest", install: "dnf install -y --setopt=install_weak_deps=False ./dist/openhello-*.rpm"}
+          - {image: "registry.fedoraproject.org/fedora-minimal:latest", install: "rpm --import dist/openhello-signing-key.asc && rpm -K dist/openhello-*.rpm | grep -q signatures && dnf install -y --setopt=install_weak_deps=False ./dist/openhello-*.rpm"}
           - {image: "almalinux/9-minimal", install: "P=$(ls dist/openhello-*.rpm) && microdnf install -y --setopt=install_weak_deps=0 $(rpm -qpR $P | grep -v ^rpmlib) && rpm -i $P"}
           - {image: "almalinux/10-minimal", install: "P=$(ls dist/openhello-*.rpm) && microdnf install -y --setopt=install_weak_deps=0 $(rpm -qpR $P | grep -v ^rpmlib) && rpm -i $P"}
-          - {image: "opensuse/leap:16.0", install: "zypper --non-interactive install --no-recommends --allow-unsigned-rpm ./dist/openhello-*.rpm"}
-          - {image: "opensuse/tumbleweed", install: "zypper --non-interactive install --no-recommends --allow-unsigned-rpm ./dist/openhello-*.rpm"}
-          - {image: "archlinux:base", install: "pacman -Syu --noconfirm && pacman -U --noconfirm ./dist/openhello-*.pkg.tar.zst"}
+          - {image: "opensuse/leap:16.0", install: "rpm --import dist/openhello-signing-key.asc && zypper --non-interactive install --no-recommends ./dist/openhello-*.rpm"}
+          - {image: "opensuse/tumbleweed", install: "rpm --import dist/openhello-signing-key.asc && zypper --non-interactive install --no-recommends ./dist/openhello-*.rpm"}
+          - {image: "archlinux:base", install: "pacman -Syu --noconfirm && pacman-key --init && pacman-key --add dist/openhello-signing-key.asc && pacman-key --lsign-key $(gpg --with-colons --show-keys dist/openhello-signing-key.asc | grep -m1 ^fpr | cut -d: -f10) && pacman -U --noconfirm ./dist/openhello-*.pkg.tar.zst"}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,11 +86,26 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: packages
           path: dist
+      - name: Check the signed checksums before publishing
+        run: |
+          export GNUPGHOME="$(mktemp -d)"
+          gpg --batch --import dist/openhello-signing-key.asc
+          gpg --batch --verify dist/SHA256SUMS.asc dist/SHA256SUMS
+          (cd dist && sha256sum -c SHA256SUMS)
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.deb
+            dist/*.rpm
+            dist/*.pkg.tar.zst
+            dist/SHA256SUMS
       - name: Attach packages to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

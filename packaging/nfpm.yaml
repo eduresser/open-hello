@@ -211,3 +211,11 @@ archlinux:
   packager: Eduardo Ramon Resser <eduresser@gmail.com>
   scripts:
     postupgrade: packaging/package/postinstall.sh
+
+# Unset outside the release workflow, which leaves local and VM builds unsigned.
+rpm:
+  signature:
+    key_file: ${OPENHELLO_SIGNING_KEY}
+deb:
+  signature:
+    key_file: ${OPENHELLO_SIGNING_KEY}

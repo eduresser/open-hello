@@ -5,7 +5,7 @@
 ## T-119 — Attestations and signatures in the release workflow [pending]
 - Refs: US-046, AC-152, AC-153, AC-154
 - Files: .github/workflows/release.yml, packaging/nfpm.yaml, scripts/package.sh, README.md, crates/openhello-cli/tests/packaging.rs
-- Notes: actions/attest-build-provenance with id-token and attestations write on the publish job only; GPG key from a protected environment (ASM-046, ASM-047, Q-013).
+- Notes: actions/attest-build-provenance with id-token and attestations write on the publish job only; GPG key from a protected environment (ASM-046, ASM-047, Q-013). Workflow, nfpm and signing script done 2026-12-02 (signs only when `OPENHELLO_SIGNING_KEY` is set; the release job refuses to run without it). Left until the owner creates the key (ASM-046): KEYS file, README fingerprint and install commands.
 - Effort: high
 
 ## T-120 — Pin every release input [pending]
