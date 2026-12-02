@@ -563,7 +563,6 @@ mod tests {
         assert!(core.enroll_commit(&handle).is_err());
     }
 
-    // @spec:AC-063
     #[test]
     fn the_held_frame_is_the_latest_capture_and_vanishes_with_the_session() {
         let (mut core, _) = core_with(MemoryStorage::default(), true, b"x");
@@ -617,7 +616,6 @@ mod tests {
         assert!(!spoofed.verify(1000).unwrap());
     }
 
-    // @spec:AC-005
     #[test]
     fn verify_stops_at_the_frame_that_decides_instead_of_capturing_a_fixed_burst() {
         let storage = MemoryStorage::default();
@@ -833,7 +831,6 @@ mod tests {
 
     const FRAME: Duration = Duration::from_millis(100);
 
-    // @spec:AC-042
     #[test]
     fn a_request_accepts_a_face_seen_on_the_first_second_or_third_attempt_and_stops_there() {
         use Script::{Accept, Reject};
@@ -847,7 +844,6 @@ mod tests {
         assert_eq!((identified.begun(), identified.ended()), (2, 2));
     }
 
-    // @spec:AC-044
     #[test]
     fn the_camera_is_released_as_soon_as_the_request_is_decided_whatever_the_outcome() {
         let mut accepted = rig(&[Script::Accept], FRAME, None);
@@ -867,7 +863,6 @@ mod tests {
         assert_eq!(left.released(), 1);
     }
 
-    // @spec:AC-042
     #[test]
     fn three_rejections_refuse_the_request_with_every_engine_session_closed_and_no_ticket() {
         let dir = tempfile::tempdir().unwrap();
@@ -899,7 +894,6 @@ mod tests {
         assert_eq!(rig.begun(), 0);
     }
 
-    // @spec:AC-042
     #[test]
     fn an_attempt_that_reaches_the_frame_limit_without_a_decision_counts_as_an_attempt() {
         let mut rig = rig(&[Script::NoFace; 3], Duration::ZERO, None);
@@ -908,7 +902,6 @@ mod tests {
         assert_eq!(rig.counters.frames.load(Ordering::SeqCst), MAX_ATTEMPT_FRAMES * 3);
     }
 
-    // @spec:AC-041
     #[test]
     fn ten_seconds_bound_only_the_wait_for_a_face_and_the_default_is_ten_seconds() {
         assert_eq!(ATTEMPT_BUDGET, Duration::from_secs(10));
@@ -921,7 +914,6 @@ mod tests {
         assert_eq!(no_face.clock.elapsed(), ATTEMPT_BUDGET);
     }
 
-    // @spec:AC-041
     #[test]
     fn once_a_face_is_scored_the_three_attempts_run_even_past_the_first_ten_seconds() {
         let mut slow = rig(&[Script::Reject; 3], Duration::from_secs(6), None);
@@ -930,7 +922,6 @@ mod tests {
         assert!(slow.clock.elapsed() > ATTEMPT_BUDGET);
     }
 
-    // @spec:AC-041
     #[test]
     fn the_attempts_after_a_face_appears_are_bounded_by_their_own_ten_second_window() {
         let mut slower = rig(&[Script::Reject; 3], Duration::from_secs(11), None);
@@ -938,7 +929,6 @@ mod tests {
         assert_eq!((slower.begun(), slower.ended()), (2, 2));
     }
 
-    // @spec:AC-043
     #[test]
     fn camera_errors_do_not_count_as_attempts_and_close_the_session() {
         let mut rig = rig(&[Script::Reject, Script::Accept], FRAME, Some(2));
@@ -955,7 +945,6 @@ mod tests {
         rig(&[Script::Accept], FRAME, Some(1))
     }
 
-    // @spec:AC-112
     #[test]
     fn nine_scored_attempts_in_60s_exhaust_the_uids_budget_then_free_up_after_the_window() {
         use Script::Reject;
@@ -975,7 +964,6 @@ mod tests {
         assert_eq!((rig.begun(), rig.ended()), (12, 12));
     }
 
-    // @spec:AC-043
     #[test]
     fn a_caller_that_leaves_between_attempts_ends_the_request_without_another_attempt() {
         let mut rig = rig(&[Script::Reject; 3], FRAME, None);
@@ -985,7 +973,6 @@ mod tests {
         assert_eq!((rig.begun(), rig.ended()), (1, 1));
     }
 
-    // @spec:AC-040
     #[test]
     fn a_caller_that_leaves_stops_the_capture_ends_the_session_and_gets_no_ticket() {
         let mut rig = rig(&[Script::NoFace], FRAME, None);
@@ -1001,7 +988,6 @@ mod tests {
         assert_eq!((queued.begun(), queued.counters.frames.load(Ordering::SeqCst)), (0, 0));
     }
 
-    // @spec:AC-040
     #[test]
     fn a_verdict_reached_after_the_caller_left_delivers_no_ticket() {
         let dir = tempfile::tempdir().unwrap();
@@ -1030,7 +1016,6 @@ mod tests {
         storage
     }
 
-    // @spec:AC-019
     #[test]
     fn a_matching_verify_delivers_a_ticket_the_keyd_verifier_accepts() {
         let dir = tempfile::tempdir().unwrap();
@@ -1042,7 +1027,6 @@ mod tests {
         assert_eq!(*keyd.accepted_uids.lock().unwrap(), vec![1000]);
     }
 
-    // @spec:AC-111
     #[test]
     fn a_sign_in_challenge_is_threaded_into_the_delivered_ticket() {
         let dir = tempfile::tempdir().unwrap();
@@ -1061,7 +1045,6 @@ mod tests {
         assert_eq!(*keyd.accepted_uids.lock().unwrap(), vec![1000, 1000]);
     }
 
-    // @spec:AC-019
     #[test]
     fn identify_delivers_a_ticket_only_for_the_winning_uid() {
         let dir = tempfile::tempdir().unwrap();
@@ -1073,7 +1056,6 @@ mod tests {
         assert_eq!(*keyd.accepted_uids.lock().unwrap(), vec![1001]);
     }
 
-    // @spec:AC-023
     #[test]
     fn no_match_sends_nothing_to_the_keyd_socket() {
         let dir = tempfile::tempdir().unwrap();

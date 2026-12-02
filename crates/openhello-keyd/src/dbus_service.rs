@@ -281,7 +281,6 @@ mod tests {
     }
 
     #[test]
-    // @spec:AC-124
     fn only_openhellods_service_account_may_purge_another_uids_key_without_polkit() {
         let inner = Arc::new(Recording(Mutex::new(vec![])));
         let authorizer = ServicePeerAuthorizer::new(inner.clone(), 971);

@@ -812,7 +812,6 @@ mod tests {
         }
     }
 
-    // @spec:AC-125
     #[test]
     fn a_peer_whose_uid_the_helper_does_not_expect_gets_nothing_back() {
         let (_dir, _helper, socket) = helper(my_uid() + 1);
@@ -846,7 +845,6 @@ mod tests {
         (dir, socket)
     }
 
-    // @spec:AC-160
     #[test]
     fn admin_proxied_polkit_maps_a_real_polkit_decision_through_the_admin_helper_wire_protocol() {
         let (_dir, socket) = fake_admin_server(admin_helper::STATUS_AUTHORIZED, b"");
@@ -855,7 +853,6 @@ mod tests {
         assert_eq!(result, Ok(true));
     }
 
-    // @spec:AC-160
     #[test]
     fn a_password_typed_slower_than_the_admin_io_timeout_still_authorizes() {
         let (_dir, socket) = fake_admin_server_after(ADMIN_IO_TIMEOUT + Duration::from_secs(1), admin_helper::STATUS_AUTHORIZED, b"");

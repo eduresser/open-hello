@@ -109,7 +109,6 @@ impl Drop for PolicyGuard<'_> {
     }
 }
 
-// @spec:AC-019
 #[test]
 fn a_valid_ticket_releases_the_secret_and_the_token_signs() {
     let rig = rig();
@@ -141,7 +140,6 @@ fn a_valid_ticket_releases_the_secret_and_the_token_signs() {
     ));
 }
 
-// @spec:AC-024
 // @principle:P-003
 #[test]
 fn templates_and_embeddings_are_refused_and_touch_nothing() {
@@ -181,7 +179,6 @@ fn templates_and_embeddings_are_refused_and_touch_nothing() {
     assert!(protectors.unlock_with_ticket(2002, &ticket).is_ok());
 }
 
-// @spec:AC-025
 #[test]
 fn the_correct_pin_unlocks_and_the_wrong_one_does_not() {
     let rig = rig();
@@ -214,7 +211,6 @@ fn the_correct_pin_unlocks_and_the_wrong_one_does_not() {
     rig.clear_lockout();
 }
 
-// @spec:AC-026
 #[test]
 fn wrong_pins_reach_the_tpm_lockout_and_the_right_pin_is_refused_until_it_recovers() {
     let rig = rig();
@@ -268,7 +264,6 @@ fn wrong_pins_reach_the_tpm_lockout_and_the_right_pin_is_refused_until_it_recove
     assert!(protectors.unlock_with_pin(2004, PIN).is_ok());
 }
 
-// @spec:AC-031
 #[test]
 fn the_recovery_code_is_returned_once_unlocks_and_is_never_stored_in_clear() {
     let rig = rig();
@@ -296,7 +291,6 @@ fn the_recovery_code_is_returned_once_unlocks_and_is_never_stored_in_clear() {
     assert!(signs_and_verifies(protectors.keyd(), 2005, &secret, &key));
 }
 
-// @spec:AC-032
 #[test]
 fn using_the_recovery_code_invalidates_it_and_issues_a_new_one() {
     let rig = rig();
@@ -336,7 +330,6 @@ fn using_the_recovery_code_invalidates_it_and_issues_a_new_one() {
     rig.clear_lockout();
 }
 
-// @spec:AC-022
 // @principle:P-003
 #[test]
 fn a_peer_that_is_not_authorized_gets_nothing_and_burns_no_ticket() {
@@ -371,8 +364,6 @@ fn a_peer_that_is_not_authorized_gets_nothing_and_burns_no_ticket() {
     assert!(protectors.unlock_with_ticket(2007, &ticket).is_ok());
 }
 
-// @spec:AC-019
-// @spec:AC-022
 // @principle:P-003
 #[test]
 fn the_socket_hands_out_the_ticket_key_and_accepts_only_valid_tickets() {
@@ -442,7 +433,6 @@ TPM2_PT_LOCKOUT_RECOVERY: 0x15180
 ";
 const FOREIGN_LOCKOUT_AUTH: &str = "windows-owned";
 
-// @spec:AC-026
 #[test]
 fn dictionary_attack_state_is_read_from_tpm2_getcap() {
     assert_eq!(
@@ -483,7 +473,6 @@ impl Drop for ForeignLockoutAuth<'_> {
     }
 }
 
-// @spec:AC-026
 #[test]
 fn without_a_foreign_owner_the_recommended_policy_is_applied() {
     let rig = rig();
@@ -501,7 +490,6 @@ fn without_a_foreign_owner_the_recommended_policy_is_applied() {
     );
 }
 
-// @spec:AC-026
 #[test]
 fn a_lockout_owned_by_another_system_is_kept_untouched_without_a_failed_attempt() {
     let rig = rig();
@@ -526,7 +514,6 @@ fn a_lockout_owned_by_another_system_is_kept_untouched_without_a_failed_attempt(
     assert!(probe.status.success(), "the lockout hierarchy must not be locked: {}", String::from_utf8_lossy(&probe.stderr));
 }
 
-// @spec:AC-026
 #[test]
 fn a_foreign_owner_with_dictionary_attack_protection_disabled_is_refused() {
     let rig = rig();

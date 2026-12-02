@@ -323,7 +323,6 @@ fn the_secret_is_not_in_any_reply_of_a_pin_login_and_a_frame_before_hello_is_ref
     assert!(reply.1.is_empty());
 }
 
-// @spec:AC-024
 // @principle:P-003
 #[test]
 fn an_embedding_or_a_template_in_place_of_a_pin_is_refused_without_touching_the_tpm() {
@@ -473,7 +472,6 @@ fn fetch_ticket_key(stream: &mut UnixStream) -> Option<Vec<u8>> {
 }
 
 #[test]
-// @spec:AC-127
 fn only_the_peer_whose_uid_matches_openhellod_receives_the_ticket_key() {
     let rig = rig();
     let protectors = provisioned(&rig).clone();

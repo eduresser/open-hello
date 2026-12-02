@@ -359,7 +359,6 @@ fn placeholder() -> String {
     String::from_utf8(PLACEHOLDER_PIN.to_vec()).unwrap()
 }
 
-// @spec:AC-019
 #[test]
 fn a_ticket_from_a_verify_opens_the_session_through_the_placeholder_and_the_token_signs() {
     let rig = rig();
@@ -379,7 +378,6 @@ fn a_ticket_from_a_verify_opens_the_session_through_the_placeholder_and_the_toke
     assert_eq!(harness.verify_calls(), 2);
 }
 
-// @spec:AC-019
 #[test]
 fn a_verify_that_does_not_match_leaves_the_session_closed() {
     let rig = rig();
@@ -393,7 +391,6 @@ fn a_verify_that_does_not_match_leaves_the_session_closed() {
     assert_eq!(rig.lockout_counter(), before);
 }
 
-// @spec:AC-025
 #[test]
 fn the_correct_pin_opens_the_session_and_a_wrong_one_counts_in_the_tpm_lockout() {
     let rig = rig();
@@ -417,7 +414,6 @@ fn the_correct_pin_opens_the_session_and_a_wrong_one_counts_in_the_tpm_lockout()
     rig.clear_lockout();
 }
 
-// @spec:AC-024
 // @principle:P-003
 #[test]
 fn nothing_but_the_placeholder_with_a_grant_or_the_pin_unlocks() {
@@ -452,7 +448,6 @@ fn nothing_but_the_placeholder_with_a_grant_or_the_pin_unlocks() {
     assert_eq!(harness.login(PIN).login, "ok");
 }
 
-// @spec:AC-019
 #[test]
 fn a_grant_is_used_once_by_its_own_uid_and_the_unlock_socket_never_hands_it_out() {
     let rig = rig();
@@ -477,7 +472,6 @@ fn a_grant_is_used_once_by_its_own_uid_and_the_unlock_socket_never_hands_it_out(
     assert_eq!(rig.lockout_counter(), before);
 }
 
-// @spec:AC-024
 // @principle:P-003
 #[test]
 fn the_sockets_refuse_unknown_frames_and_large_payloads_without_the_tpm() {
@@ -510,7 +504,6 @@ fn the_sockets_refuse_unknown_frames_and_large_payloads_without_the_tpm() {
     assert_eq!(rig.lockout_counter(), before);
 }
 
-// @spec:AC-025
 #[test]
 fn recovery_returns_a_new_code_and_never_the_secret_and_the_old_code_stops_working() {
     let rig = rig();

@@ -231,7 +231,6 @@ mod tests {
         EnrollmentFlow::new(client, 1000, Language::English)
     }
 
-    // @spec:AC-059
     #[test]
     fn the_demo_capture_grows_the_progress_and_shows_a_frame_and_a_sentence_on_every_tick() {
         let mut flow = flow(DemoMode::default());
@@ -250,7 +249,6 @@ mod tests {
         assert_eq!(views.last().map(|view| view.progress), Some(1.0));
     }
 
-    // @spec:AC-070
     #[test]
     fn the_blocked_demo_refuses_to_start_and_creates_no_session() {
         let mut flow = flow(DemoMode { blocked: true, ..DemoMode::default() });

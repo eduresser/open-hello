@@ -24,7 +24,6 @@ fn verifies(key: &KeyInfo, signature: &[u8]) -> bool {
     verifying.verify_prehash(&DIGEST, &signature).is_ok()
 }
 
-// @spec:AC-016
 #[test]
 fn provisioning_creates_one_non_exportable_p256_signing_key() {
     let rig = rig();
@@ -51,7 +50,6 @@ fn provisioning_creates_one_non_exportable_p256_signing_key() {
     assert!(verifies(key, &signature));
 }
 
-// @spec:AC-016
 #[test]
 fn each_user_gets_a_separate_key() {
     let rig = rig();
@@ -68,7 +66,6 @@ fn each_user_gets_a_separate_key() {
     assert!(!verifies(&first, &signature));
 }
 
-// @spec:AC-017
 #[test]
 fn provisioning_twice_keeps_the_same_key() {
     let rig = rig();
@@ -88,7 +85,6 @@ fn provisioning_twice_keeps_the_same_key() {
     ));
 }
 
-// @spec:AC-018
 // @principle:P-004
 #[test]
 fn private_key_value_is_refused_and_only_signing_is_offered() {

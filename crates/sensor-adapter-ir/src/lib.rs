@@ -396,7 +396,6 @@ mod tests {
         (0..frames).map(|i| if i % 2 == 0 { 7 } else { 66 }).collect()
     }
 
-    // @spec:AC-011
     #[test]
     fn strobing_camera_needs_no_activation_and_only_lit_frames_are_returned() {
         let log: Log = Rc::default();
@@ -419,7 +418,6 @@ mod tests {
         assert_eq!(first, (60..60 + PROBE_LIT_FRAMES as u64 + 2).collect::<Vec<_>>());
     }
 
-    // @spec:AC-011
     #[test]
     fn camera_that_needs_a_warm_up_before_lighting_is_waited_for_without_touching_the_emitter() {
         let log: Log = Rc::default();
@@ -431,7 +429,6 @@ mod tests {
         assert_eq!(*log.borrow(), vec!["stream"]);
     }
 
-    // @spec:AC-011
     #[test]
     fn dark_stream_activates_the_emitter_after_the_stream_starts_and_then_returns_lit_frames() {
         let log: Log = Rc::default();
@@ -443,7 +440,6 @@ mod tests {
         assert_eq!(*log.borrow(), vec!["stream", "emitter"]);
     }
 
-    // @spec:AC-011
     #[test]
     fn emitter_failure_on_a_dark_stream_is_an_explicit_error() {
         let log: Log = Rc::default();
@@ -452,7 +448,6 @@ mod tests {
         assert!(matches!(result.err(), Some(SensorError::EmitterActivation(_))));
     }
 
-    // @spec:AC-011
     #[test]
     fn stream_that_stays_dark_after_activation_is_an_explicit_error() {
         let log: Log = Rc::default();
@@ -474,7 +469,6 @@ mod tests {
         }
     }
 
-    // @spec:AC-011
     #[test]
     fn stream_stuck_at_the_warm_up_level_is_treated_as_unlit() {
         let log: Log = Rc::default();
@@ -484,7 +478,6 @@ mod tests {
         assert_eq!(*log.borrow(), vec!["emitter"]);
     }
 
-    // @spec:AC-011
     #[test]
     fn stream_that_goes_dark_mid_session_reports_no_illumination_instead_of_unlit_frames() {
         let log: Log = Rc::default();
@@ -582,7 +575,6 @@ mod tests {
         CaptureSession::begin(&mut emitter, CameraSource { camera: camera.clone(), tick: 0 })
     }
 
-    // @spec:AC-039
     #[test]
     fn controllable_emitter_is_forced_to_alternate_before_streaming_and_a_non_alternating_stream_fails_closed() {
         let cam = camera(1, Stream::FollowsMode);
@@ -690,7 +682,6 @@ mod tests {
         assert!(NoEmitter.activate().is_err());
     }
 
-    // @spec:AC-011
     #[test]
     fn ffi_open_with_invalid_emitter_config_reports_emitter_failure_without_touching_the_device() {
         std::env::set_var(EMITTER_ENV, "garbage");

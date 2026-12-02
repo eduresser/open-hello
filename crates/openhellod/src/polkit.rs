@@ -137,7 +137,6 @@ mod tests {
         assert!(!policy.contains("<allow_any>yes</allow_any>"));
     }
 
-    // @spec:AC-093
     #[test]
     fn the_password_typed_to_start_an_enrollment_also_covers_creating_the_login_key() {
         let policy = include_str!("../io.openhello.Biometrics1.policy");

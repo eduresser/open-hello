@@ -370,8 +370,6 @@ mod tests {
         last
     }
 
-    // @spec:AC-005
-    // @spec:AC-007
     #[test]
     fn matching_face_is_accepted_on_the_first_scored_frame() {
         let engine = engine(steady_face_script());
@@ -383,7 +381,6 @@ mod tests {
         assert!(engine.auth_end(session));
     }
 
-    // @spec:AC-007
     #[test]
     fn identification_picks_the_matching_account_among_several() {
         let engine = engine(steady_face_script());
@@ -394,8 +391,6 @@ mod tests {
         assert_eq!(run_until_decided(&engine, session, 16).verdict, AuthVerdict::Accepted { uid: 1001 });
     }
 
-    // @spec:AC-006
-    // @spec:AC-008
     #[test]
     fn non_matching_face_is_rejected_when_the_frame_budget_runs_out() {
         let engine = engine(steady_face_script());
@@ -407,7 +402,6 @@ mod tests {
         assert_eq!(progress.scored_frames, 12);
     }
 
-    // @spec:AC-005
     #[test]
     fn target_far_is_split_across_the_frame_budget() {
                 let probe = vec![1.0, 0.0];
@@ -426,7 +420,6 @@ mod tests {
         assert_eq!(run_until_decided(&large, session, 40).verdict, AuthVerdict::Rejected);
     }
 
-    // @spec:AC-052
     #[test]
     fn authentication_scores_faces_that_enrollment_would_ask_to_reposition() {
         let mut corner = face(0.0, 0.0);

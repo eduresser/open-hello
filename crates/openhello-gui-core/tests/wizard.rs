@@ -13,7 +13,6 @@ fn reach_capture(flow: &mut EnrollmentFlow<common::FakeClient>) {
     flow.confirm_identity();
 }
 
-// @spec:AC-058
 #[test]
 fn the_full_flow_visits_welcome_identity_capture_and_done_and_provisions_after_the_commit() {
     let (mut flow, calls) = open(fresh(), vec![step("accepted", "in-progress", 3), step("accepted", "complete", 6)]);
@@ -29,7 +28,6 @@ fn the_full_flow_visits_welcome_identity_capture_and_done_and_provisions_after_t
     assert_eq!(calls.borrow().events, ["ready", "status", "begin", "commit", "provision"]);
 }
 
-// @spec:AC-058
 #[test]
 fn the_recovery_code_returned_by_the_key_service_appears_in_no_state_and_no_text() {
     let (mut flow, _calls) = open(fresh(), vec![step("accepted", "complete", 6)]);
@@ -49,7 +47,6 @@ fn the_recovery_code_returned_by_the_key_service_appears_in_no_state_and_no_text
     assert!(shown.iter().flat_map(words).all(|word| word != "recovery" && word != "pin"));
 }
 
-// @spec:AC-058
 #[test]
 fn provisioning_is_skipped_when_the_key_already_exists() {
     let (mut flow, calls) = open(Status { face: false, key: true }, vec![step("accepted", "complete", 6)]);
@@ -60,7 +57,6 @@ fn provisioning_is_skipped_when_the_key_already_exists() {
     assert_eq!(calls.borrow().commits, 1);
 }
 
-// @spec:AC-059
 #[test]
 fn each_tick_returns_a_guidance_sentence_and_a_frame_and_progress_grows() {
     let script = vec![step("move-left", "in-progress", 0), step("accepted", "in-progress", 1), step("accepted", "in-progress", 2)];
@@ -76,7 +72,6 @@ fn each_tick_returns_a_guidance_sentence_and_a_frame_and_progress_grows() {
     assert_eq!(flow.step(), Step::Capture);
 }
 
-// @spec:AC-059
 // @principle:P-010
 #[test]
 fn the_frame_debug_output_never_contains_the_pixels() {
@@ -86,7 +81,6 @@ fn the_frame_debug_output_never_contains_the_pixels() {
     assert!(!shown.contains("171"));
 }
 
-// @spec:AC-061
 #[test]
 fn the_thirty_second_window_ending_shows_a_timeout_error_without_commit_and_try_again_restarts() {
     let (mut flow, calls) = open(Status { face: false, key: true }, vec![step("no-face", "failed", 1)]);
@@ -101,7 +95,6 @@ fn the_thirty_second_window_ending_shows_a_timeout_error_without_commit_and_try_
     assert_eq!(calls.borrow().provisions, 0);
 }
 
-// @spec:AC-061
 #[test]
 fn a_busy_camera_and_a_stuck_sensor_explain_what_to_do_and_never_commit() {
     for (kind, cause, expected) in [
@@ -121,7 +114,6 @@ fn a_busy_camera_and_a_stuck_sensor_explain_what_to_do_and_never_commit() {
     }
 }
 
-// @spec:AC-061
 #[test]
 fn a_camera_that_is_busy_when_the_session_starts_is_an_error_without_a_session_to_discard() {
     let (mut client, calls) = fake(fresh(), vec![]);
@@ -136,7 +128,6 @@ fn a_camera_that_is_busy_when_the_session_starts_is_an_error_without_a_session_t
     assert_eq!(calls.borrow().commits, 0);
 }
 
-// @spec:AC-061
 #[test]
 fn a_provision_failure_after_the_commit_offers_to_repeat_only_the_provision() {
     let (mut client, calls) = fake(Status { face: false, key: false }, vec![step("accepted", "complete", 6)]);
@@ -152,7 +143,6 @@ fn a_provision_failure_after_the_commit_offers_to_repeat_only_the_provision() {
     assert_eq!(calls.borrow().discards, 0);
 }
 
-// @spec:AC-062
 #[test]
 fn cancel_during_capture_discards_exactly_once_even_when_the_flow_is_dropped_after() {
     let (mut flow, calls) = open(Status { face: false, key: true }, vec![step("accepted", "in-progress", 2)]);
@@ -167,7 +157,6 @@ fn cancel_during_capture_discards_exactly_once_even_when_the_flow_is_dropped_aft
     assert_eq!(calls.borrow().commits, 0);
 }
 
-// @spec:AC-062
 #[test]
 fn dropping_an_active_flow_discards_exactly_once() {
     let (mut flow, calls) = open(Status { face: false, key: true }, vec![]);
@@ -177,7 +166,6 @@ fn dropping_an_active_flow_discards_exactly_once() {
     assert_eq!(calls.borrow().commits, 0);
 }
 
-// @spec:AC-062
 #[test]
 fn nothing_is_discarded_after_a_commit_or_when_no_session_was_started() {
     let (mut flow, calls) = open(Status { face: false, key: true }, vec![step("accepted", "complete", 6)]);
@@ -192,7 +180,6 @@ fn nothing_is_discarded_after_a_commit_or_when_no_session_was_started() {
     assert_eq!(calls.borrow().discards, 0);
 }
 
-// @spec:AC-070
 #[test]
 fn an_unavailable_recognition_blocks_the_welcome_screen_with_the_cause_and_creates_no_session() {
     for (kind, cause) in [
@@ -217,7 +204,6 @@ fn an_unavailable_recognition_blocks_the_welcome_screen_with_the_cause_and_creat
     }
 }
 
-// @spec:AC-070
 #[test]
 fn a_ready_computer_is_not_blocked_and_the_flow_proceeds_after_the_check() {
     let (mut flow, calls) = open(fresh(), vec![]);
@@ -229,7 +215,6 @@ fn a_ready_computer_is_not_blocked_and_the_flow_proceeds_after_the_check() {
     assert_eq!(calls.borrow().events, ["ready", "status", "begin"]);
 }
 
-// @spec:AC-070
 #[test]
 fn a_status_that_cannot_be_read_blocks_with_the_generic_cause() {
     let (mut flow, calls) = open(fresh(), vec![]);
@@ -241,7 +226,6 @@ fn a_status_that_cannot_be_read_blocks_with_the_generic_cause() {
     assert_eq!(calls.borrow().begins, 0);
 }
 
-// @spec:AC-070
 #[test]
 fn retry_rechecks_and_unblocks_once_the_cause_is_fixed() {
     let (mut flow, calls) = open(fresh(), vec![]);
@@ -266,7 +250,6 @@ fn failed_enrollment() -> (EnrollmentFlow<common::FakeClient>, Manager<common::F
     (flow, manager, calls)
 }
 
-// @spec:AC-071
 #[test]
 fn the_welcome_screen_never_offers_deletion_not_even_when_blocked() {
     let (mut flow, calls) = open(fresh(), vec![]);
@@ -275,7 +258,6 @@ fn the_welcome_screen_never_offers_deletion_not_even_when_blocked() {
     assert_eq!((flow.step(), flow.removal_offered()), (Step::Welcome, false));
 }
 
-// @spec:AC-073
 #[test]
 fn probing_reports_the_cause_for_the_main_screen_without_leaving_the_welcome_step() {
     let (mut flow, calls) = open(Status { face: true, key: true }, vec![]);
@@ -286,7 +268,6 @@ fn probing_reports_the_cause_for_the_main_screen_without_leaving_the_welcome_ste
     assert_eq!(calls.borrow().begins, 0);
 }
 
-// @spec:AC-071
 #[test]
 fn removal_is_not_offered_during_identity_or_capture() {
     let (mut flow, _) = open(Status { face: true, key: true }, vec![]);
@@ -298,7 +279,6 @@ fn removal_is_not_offered_during_identity_or_capture() {
     assert!(!flow.removal_offered());
 }
 
-// @spec:AC-071
 #[test]
 fn every_error_screen_offers_removal_even_without_a_face() {
     for kind in [ClientErrorKind::CameraBusy, ClientErrorKind::SensorStuck, ClientErrorKind::NoCamera, ClientErrorKind::TpmUnavailable, ClientErrorKind::AuthDenied, ClientErrorKind::Other] {
@@ -315,8 +295,6 @@ fn every_error_screen_offers_removal_even_without_a_face() {
     assert!(flow.removal_offered());
 }
 
-// @spec:AC-066
-// @spec:AC-071
 #[test]
 fn a_confirmed_removal_from_an_error_screen_purges_once_and_restarts_with_the_face_not_set_up() {
     let (mut flow, mut manager, calls) = failed_enrollment();
@@ -331,7 +309,6 @@ fn a_confirmed_removal_from_an_error_screen_purges_once_and_restarts_with_the_fa
     assert_eq!(calls.borrow().events.last(), Some(&"status"));
 }
 
-// @spec:AC-071
 #[test]
 fn a_removal_that_is_not_confirmed_never_purges_and_the_error_screen_keeps_the_link() {
     let (flow, mut manager, calls) = failed_enrollment();
@@ -340,7 +317,6 @@ fn a_removal_that_is_not_confirmed_never_purges_and_the_error_screen_keeps_the_l
     assert!(flow.removal_offered());
 }
 
-// @spec:AC-071
 #[test]
 fn a_failed_purge_is_reported_and_the_error_screen_still_offers_removal() {
     let (flow, mut manager, calls) = failed_enrollment();
@@ -350,7 +326,6 @@ fn a_failed_purge_is_reported_and_the_error_screen_still_offers_removal() {
     assert!(flow.removal_offered());
 }
 
-// @spec:AC-074
 #[test]
 fn set_up_again_from_the_final_screen_restarts_the_enrollment_from_the_start() {
     let (mut flow, calls) = open(fresh(), vec![step("accepted", "complete", 6), step("accepted", "complete", 6)]);
@@ -365,7 +340,6 @@ fn set_up_again_from_the_final_screen_restarts_the_enrollment_from_the_start() {
     assert_eq!((calls.borrow().begins, calls.borrow().commits), (2, 2));
 }
 
-// @spec:AC-094
 #[test]
 fn the_last_update_is_handed_over_before_the_commit_and_only_once() {
     let (mut flow, calls) = open(fresh(), vec![step("accepted", "in-progress", 5), step("accepted", "complete", 6)]);

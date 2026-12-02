@@ -398,7 +398,6 @@ mod tests {
         assert!(keys.calls.is_empty());
     }
 
-    // @spec:AC-058
     #[test]
     fn set_pin_is_not_a_command_any_more_and_the_usage_does_not_mention_it() {
         assert!(parse_args(args(&["set-pin"]), 1000).is_err());
@@ -409,7 +408,6 @@ mod tests {
         items.iter().map(|s| s.to_string()).collect()
     }
 
-    // @spec:AC-060
     #[test]
     fn enroll_prints_one_original_intro_line_before_capturing() {
         let mut client = FakeClient { progress: vec![progress("failed", 0)], ..Default::default() };
@@ -420,7 +418,6 @@ mod tests {
         assert!(!output.contains("look straight at the camera"));
     }
 
-    // @spec:AC-060
     #[test]
     fn enroll_guidance_uses_the_approved_sentences() {
         let deck = [
@@ -454,7 +451,6 @@ mod tests {
         assert!(!output.contains("samples"));
     }
 
-    // @spec:AC-053
     #[test]
     fn enroll_tells_the_user_where_to_move_and_does_not_repeat_the_same_line() {
         let guided = |verdict: &str| Progress { verdict: verdict.into(), state: "in-progress".into(), filled: 0, required: 6 };

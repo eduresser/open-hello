@@ -282,7 +282,6 @@ mod tests {
     }
 
     #[test]
-    // @spec:AC-126
     fn the_default_mapfile_lives_under_the_auth_directory() {
         assert_eq!(DEFAULT_MAPFILE, "/etc/openhello/auth/pkcs11-subject-map");
         assert!(DEFAULT_MAPFILE.starts_with(crate::auth_keys::DEFAULT_AUTH_DIR));

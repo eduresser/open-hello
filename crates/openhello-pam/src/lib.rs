@@ -839,7 +839,6 @@ mod tests {
     };
     use openhello_auth_proto::{FACE_ATTEMPT_BUDGET, FACE_DECISION_BUDGET};
 
-    // @spec:AC-045
     #[test]
     fn a_missing_config_file_falls_back_to_the_default_token_socket() {
         let settings = with_default_socket(Err("cannot open".into()), false).unwrap();
@@ -847,13 +846,11 @@ mod tests {
         assert_eq!(settings.bus_address, None);
     }
 
-    // @spec:AC-045
     #[test]
     fn an_existing_but_untrusted_config_file_is_still_refused() {
         assert!(with_default_socket(Err("must be owned by root".into()), true).is_err());
     }
 
-    // @spec:AC-045
     #[test]
     fn a_configured_socket_wins_over_the_default() {
         let configured = Settings {
@@ -882,7 +879,6 @@ mod tests {
     }
 
     // @covers:AC-028-pam-local-session
-    // @spec:AC-103
     #[test]
     fn only_services_on_the_default_allow_list_act_and_every_other_local_service_is_ignored() {
         let settings = Settings::default();
@@ -935,7 +931,6 @@ mod tests {
         assert!(BUDGET >= VERIFY_TIMEOUT + SIGN_TIMEOUT);
     }
 
-    // @spec:AC-107
     #[test]
     fn a_withheld_secret_or_a_failed_local_hand_over_never_grants_on_the_face_alone() {
         use super::challenge::Released;
@@ -974,7 +969,6 @@ mod tests {
         assert!(super::uid_of("openhello-no-such-user").is_none());
     }
 
-    // @spec:AC-113
     #[test]
     fn a_thread_that_failed_to_spawn_is_treated_as_unavailable_not_a_panic() {
         let failed: std::io::Result<()> = Err(std::io::Error::from_raw_os_error(libc::EAGAIN));
@@ -983,14 +977,12 @@ mod tests {
         assert_eq!(super::after_spawn(succeeded), Some(()));
     }
 
-    // @spec:AC-113
     #[test]
     fn within_returns_the_result_when_the_worker_finishes_in_time() {
         let value = super::within(std::time::Duration::from_secs(1), || 42);
         assert_eq!(value, Some(42));
     }
 
-    // @spec:AC-113 @spec:AC-115
     #[test]
     fn within_gives_up_without_blocking_once_the_timeout_elapses() {
         let value = super::within(std::time::Duration::from_millis(20), || {
@@ -1000,7 +992,6 @@ mod tests {
         assert_eq!(value, None);
     }
 
-    // @spec:AC-114
     #[test]
     fn a_panic_inside_the_guarded_closure_is_caught_and_the_fallback_runs_instead_of_unwinding() {
         let ran_fallback = std::cell::Cell::new(false);
@@ -1015,14 +1006,12 @@ mod tests {
         assert!(ran_fallback.get());
     }
 
-    // @spec:AC-114
     #[test]
     fn a_closure_that_does_not_panic_is_unaffected_by_the_guard() {
         let code = super::catch_panic(|| super::PAM_SUCCESS, || super::PAM_IGNORE);
         assert_eq!(code, super::PAM_SUCCESS);
     }
 
-    // @spec:AC-115
     #[test]
     fn pinning_the_module_resident_is_idempotent_and_never_panics() {
         unsafe {
@@ -1031,7 +1020,6 @@ mod tests {
         }
     }
 
-    // @spec:AC-115
     #[test]
     fn concurrent_signal_guards_serialize_instead_of_racing() {
         use std::sync::atomic::{AtomicUsize, Ordering};

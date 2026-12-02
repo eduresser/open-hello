@@ -48,7 +48,6 @@ impl ManageClient for FakeManage {
     }
 }
 
-// @spec:AC-065
 #[test]
 fn the_test_reports_recognized_when_the_daemon_matches_the_face() {
     let (mut manager, log) = manage(Ok(true), None);
@@ -56,14 +55,12 @@ fn the_test_reports_recognized_when_the_daemon_matches_the_face() {
     assert_eq!(log.borrow().verifies, 1);
 }
 
-// @spec:AC-065
 #[test]
 fn the_test_reports_not_recognized_when_the_daemon_rejects_the_face() {
     let (mut manager, _) = manage(Ok(false), None);
     assert_eq!(manager.test(), TestOutcome::NotRecognized);
 }
 
-// @spec:AC-065
 #[test]
 fn the_test_reports_the_typed_failure_when_the_camera_cannot_be_used() {
     let error = ClientError::new(ClientErrorKind::CameraBusy, "camera is busy");
@@ -71,7 +68,6 @@ fn the_test_reports_the_typed_failure_when_the_camera_cannot_be_used() {
     assert_eq!(manager.test(), TestOutcome::Failed(error));
 }
 
-// @spec:AC-066
 #[test]
 fn removing_without_confirmation_does_not_touch_the_daemon() {
     let (mut manager, log) = manage(Ok(true), None);
@@ -80,7 +76,6 @@ fn removing_without_confirmation_does_not_touch_the_daemon() {
     assert_eq!(manager.status().unwrap(), enrolled());
 }
 
-// @spec:AC-066
 #[test]
 fn a_confirmed_removal_purges_once_and_reports_the_face_as_not_set_up() {
     let (mut manager, log) = manage(Ok(true), None);
@@ -92,7 +87,6 @@ fn a_confirmed_removal_purges_once_and_reports_the_face_as_not_set_up() {
     assert!(!manager.status().unwrap().face);
 }
 
-// @spec:AC-066
 #[test]
 fn a_denied_reauthentication_is_reported_as_a_failure_and_the_face_stays() {
     let error = ClientError::new(ClientErrorKind::AuthDenied, "not authorized");
@@ -102,7 +96,6 @@ fn a_denied_reauthentication_is_reported_as_a_failure_and_the_face_stays() {
     assert!(manager.status().unwrap().face);
 }
 
-// @spec:AC-074
 #[test]
 fn testing_again_asks_the_daemon_again_each_time() {
     let (mut manager, log) = manage(Ok(false), None);
@@ -140,7 +133,6 @@ fn daemon_policy_names_map_to_sudo_access_and_unknown_names_are_unavailable() {
     assert_eq!(SudoAccess::parse("something-new"), SudoAccess::Unavailable);
 }
 
-// @spec:AC-095
 #[test]
 fn the_sudo_access_is_read_from_the_daemon_and_errors_or_old_daemons_read_as_unavailable() {
     let access = |answer| Manager::new(SudoOnly(answer), 1000).sudo_access();

@@ -91,7 +91,6 @@ fn nothing_is_written_when_sudo_already_asks_for_the_users_own_password() {
     assert!(fake.entries().is_empty());
 }
 
-// @spec:AC-117
 #[test]
 fn a_narrow_sudo_grant_is_not_a_full_administrator() {
     let fake = FakeSudo::with_commands("    env_reset, use_pty", Visudo::Accepts, Reads::DropIns, "    (root) /usr/bin/apt-get upgrade");
@@ -99,7 +98,6 @@ fn a_narrow_sudo_grant_is_not_a_full_administrator() {
     assert!(!fake.store().is_full_administrator(my_uid()));
 }
 
-// @spec:AC-117
 #[test]
 fn no_sudo_rights_at_all_is_not_a_full_administrator() {
     let missing = SudoPolicyStore::new("/nonexistent/sudoers.d", "/nonexistent/sudo", "/nonexistent/visudo");
@@ -108,7 +106,6 @@ fn no_sudo_rights_at_all_is_not_a_full_administrator() {
     assert!(!fake.store().is_full_administrator(4_000_000_000));
 }
 
-// @spec:AC-119
 #[test]
 fn the_opensuse_targetpw_state_is_a_full_administrator_even_with_a_narrow_command_grant() {
     let fake = FakeSudo::with_commands(TUMBLEWEED_DEFAULTS, Visudo::Accepts, Reads::DropIns, "    (root) /usr/bin/zypper");
@@ -125,7 +122,6 @@ fn a_full_all_all_grant_without_targetpw_is_a_full_administrator() {
     assert!(colon_form.store().is_full_administrator(my_uid()));
 }
 
-// @spec:AC-122
 #[test]
 fn prune_stale_removes_drop_ins_whose_uid_no_longer_resolves_to_an_account() {
     let fake = FakeSudo::new(TUMBLEWEED_DEFAULTS, Visudo::Accepts, Reads::DropIns);

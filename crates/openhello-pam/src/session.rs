@@ -372,7 +372,6 @@ mod tests {
         assert_eq!(run(cron), Locality::Unknown);
     }
 
-    // @spec:AC-100
     #[test]
     fn no_environment_variable_or_tty_makes_a_session_local_on_its_own() {
         for env in [
@@ -405,7 +404,6 @@ mod tests {
         );
     }
 
-    // @spec:AC-100
     #[test]
     fn only_a_logind_session_with_remote_no_active_yes_and_a_seat_is_local() {
         let complete = Case {
@@ -458,7 +456,6 @@ mod tests {
         assert_eq!(run(remote_without_active_or_seat), Locality::Remote);
     }
 
-    // @spec:AC-100
     #[test]
     fn ssh_wins_over_an_inherited_display_and_a_fully_local_session_file() {
         let case = Case {
@@ -479,7 +476,6 @@ mod tests {
         assert_eq!(run(rhost), Locality::Remote);
     }
 
-    // @spec:AC-100
     #[test]
     fn an_unreadable_session_file_or_cgroup_leaves_locality_unknown_with_no_environment_fallback() {
         let unreadable_session = Case {
@@ -550,7 +546,6 @@ mod tests {
 
     const GREETER_CGROUP: &str = "0::/system.slice/display-manager.service\n";
 
-    // @spec:AC-102
     #[test]
     fn a_login_manager_helper_is_local_when_logind_has_a_local_greeter_session() {
         let greeter = Case {
@@ -564,7 +559,6 @@ mod tests {
         assert_eq!(run(greeter), Locality::Local);
     }
 
-    // @spec:AC-102
     #[test]
     fn a_greeter_session_does_not_make_remote_or_unrelated_processes_local() {
         let remote_greeter = Case {
@@ -597,7 +591,6 @@ mod tests {
         assert_eq!(run(unrelated_system_service), Locality::Unknown);
     }
 
-    // @spec:AC-102
     #[test]
     fn the_login_manager_helper_is_outside_every_user_session_and_every_unrelated_service_with_a_local_greeter()
     {
@@ -630,7 +623,6 @@ mod tests {
         assert!(!helper_of(no_greeter));
     }
 
-    // @spec:AC-102
     #[test]
     fn a_login_manager_behind_the_display_manager_alias_is_recognised_by_its_real_unit() {
         let greeters: &[&str] = &["CLASS=greeter\nREMOTE=0\n"];
@@ -712,7 +704,6 @@ mod tests {
         );
     }
 
-    // @spec:AC-099
     #[test]
     fn a_fully_root_caller_with_no_stdin_peer_resolves_to_no_requester_and_is_not_bound() {
         assert_eq!(requester_uid(0, 0, || None), None);
@@ -758,7 +749,6 @@ mod tests {
         )
     }
 
-    // @spec:AC-101
     #[test]
     fn a_remote_session_open_for_the_target_uid_is_detected_regardless_of_other_sessions() {
         let sessions = [
@@ -771,7 +761,6 @@ mod tests {
         assert!(!remote_open(&sessions, 3000));
     }
 
-    // @spec:AC-101
     #[test]
     fn no_remote_session_for_the_target_uid_means_the_veto_does_not_fire() {
         assert!(!remote_open(&["UID=1000\nREMOTE=0\n", "UID=2000\nREMOTE=1\n"], 1000));
@@ -782,7 +771,6 @@ mod tests {
         format!("1 (sh) S {}{starttime} 0 0", "0 ".repeat(18))
     }
 
-    // @spec:AC-104
     #[test]
     fn the_cgroup_is_refused_when_the_process_identity_changes_between_the_two_proc_reads() {
         assert_eq!(start_time(&fake_stat(12345)), Some("12345"));
@@ -818,7 +806,6 @@ mod tests {
         assert_eq!(start_time("no-parens-here"), None);
     }
 
-    // @spec:AC-104
     #[test]
     fn a_pidfd_obtained_from_a_live_unix_socket_peer_resolves_to_the_connecting_process() {
         use std::os::fd::AsRawFd;

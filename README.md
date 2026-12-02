@@ -127,7 +127,6 @@ Each authentication request allows 3 recognition attempts within 10 seconds, the
 | `crates/engine-adapter-face` | Detection, embedding and calibration |
 | `crates/storage-adapter-templates` | Encrypted template storage |
 | `packaging/` | systemd services, D-Bus policies and PAM snippets |
-| `.spec/` | Specifications and requirement traceability |
 
 ## Development
 

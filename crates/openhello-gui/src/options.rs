@@ -47,7 +47,6 @@ mod tests {
         Options::parse(args.iter().map(|arg| arg.to_string()))
     }
 
-    // @spec:AC-076
     #[test]
     fn trace_input_is_off_by_default_and_turned_on_by_its_flag() {
         assert!(!parse(&[]).trace_input);

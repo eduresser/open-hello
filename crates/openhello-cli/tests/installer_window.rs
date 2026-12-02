@@ -38,7 +38,6 @@ fn installed_window_binary() -> String {
         .into_owned()
 }
 
-// @spec:AC-067
 #[test]
 fn desktop_entry_has_the_required_keys_and_launches_the_installed_binary() {
     let entry = desktop_entry();
@@ -90,7 +89,6 @@ fn dry_run(pkg_config_exit: i32, os_release: &str, extra: &[&str]) -> Run {
     }
 }
 
-// @spec:AC-068
 #[test]
 fn missing_headers_skip_the_window_name_the_packages_and_keep_going() {
     let cases = [
@@ -113,7 +111,6 @@ fn missing_headers_skip_the_window_name_the_packages_and_keep_going() {
     }
 }
 
-// @spec:AC-068
 #[test]
 fn present_headers_list_building_and_installing_the_window_and_the_entry() {
     let run = dry_run(0, "ID=fedora\n", &[]);
@@ -125,7 +122,6 @@ fn present_headers_list_building_and_installing_the_window_and_the_entry() {
     assert!(!run.output.contains("was skipped"), "{}", run.output);
 }
 
-// @spec:AC-068
 #[test]
 fn no_gui_leaves_the_window_out_entirely() {
     let run = dry_run(0, "ID=fedora\n", &["--no-gui"]);

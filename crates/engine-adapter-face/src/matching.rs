@@ -174,7 +174,6 @@ mod tests {
         Template::new((0..6).map(|_| rng.capture_of(identity, 0.02)).collect()).unwrap()
     }
 
-    // @spec:AC-005
     // @principle:P-007
     #[test]
     fn same_person_is_accepted_at_default_far() {
@@ -186,7 +185,6 @@ mod tests {
         assert!(matcher.verify(&probe, &template, DEFAULT_TARGET_FAR).unwrap());
     }
 
-    // @spec:AC-006
     #[test]
     fn different_person_is_rejected() {
         let mut rng = Rng(11);
@@ -199,7 +197,6 @@ mod tests {
         }
     }
 
-    // @spec:AC-007
     #[test]
     fn identify_returns_the_right_account_among_several() {
         let mut rng = Rng(13);
@@ -214,7 +211,6 @@ mod tests {
         }
     }
 
-    // @spec:AC-008
     #[test]
     fn identify_rejects_an_unenrolled_face() {
         let mut rng = Rng(17);

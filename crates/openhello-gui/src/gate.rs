@@ -44,7 +44,6 @@ mod tests {
         }
     }
 
-    // @spec:AC-076
     #[test]
     fn the_first_click_is_accepted_and_the_repeat_is_ignored_until_the_screen_settles() {
         let flags = Fake::default();

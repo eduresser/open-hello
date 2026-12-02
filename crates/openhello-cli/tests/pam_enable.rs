@@ -828,7 +828,6 @@ fn auth_rules(text: &str) -> Vec<String> {
         .collect()
 }
 
-// @spec:AC-082
 #[test]
 fn enable_places_the_capture_line_after_the_last_auth_line_of_each_layout() {
     let tree = debian();
@@ -866,7 +865,6 @@ fn enable_places_the_capture_line_after_the_last_auth_line_of_each_layout() {
         .ends_with(&format!("auth substack common-auth-pc\n{CAPTURE_LINE}\n")));
 }
 
-// @spec:AC-082
 #[test]
 fn enable_appends_the_capture_line_to_a_stack_without_trailing_newline() {
     let tree = Tree::new();
@@ -879,7 +877,6 @@ fn enable_appends_the_capture_line_to_a_stack_without_trailing_newline() {
     );
 }
 
-// @spec:AC-082
 #[test]
 fn disable_removes_both_lines_and_restores_each_layout() {
     let tree = debian();
@@ -900,7 +897,6 @@ fn disable_removes_both_lines_and_restores_each_layout() {
     assert_eq!(link_of(&tree, "common-auth"), Some(PathBuf::from("common-auth-pc")));
 }
 
-// @spec:AC-082
 #[test]
 fn status_reports_the_capture_line() {
     let tree = debian();
@@ -914,7 +910,6 @@ fn status_reports_the_capture_line() {
     assert!(older.contains("common stack: common-auth, line present, capture line absent"), "{older}");
 }
 
-// @spec:AC-082
 #[test]
 fn enable_over_an_earlier_enable_only_adds_the_missing_capture_line() {
     let tree = debian();
@@ -940,7 +935,6 @@ fn earlier_tumbleweed() -> Tree {
     tree
 }
 
-// @spec:AC-082
 #[test]
 fn an_earlier_wrapper_gains_the_capture_line_and_disable_still_restores_the_symlink() {
     for action in ["enable", "upgrade"] {
@@ -954,7 +948,6 @@ fn an_earlier_wrapper_gains_the_capture_line_and_disable_still_restores_the_syml
     }
 }
 
-// @spec:AC-082
 #[test]
 fn upgrade_adds_the_capture_line_only_where_the_first_line_is_and_never_re_enables() {
     let tree = debian();
@@ -988,7 +981,6 @@ fn upgrade_adds_the_capture_line_only_where_the_first_line_is_and_never_re_enabl
     assert!(without_common.pam(&["upgrade", "sudo"]).0.is_err());
 }
 
-// @spec:AC-105
 #[test]
 fn face_line_runs_after_faillock_preauth_and_jumps_only_over_pam_unix() {
     let tree = arch();
@@ -1010,7 +1002,6 @@ fn face_line_runs_after_faillock_preauth_and_jumps_only_over_pam_unix() {
 
 const DEBIAN_COMMON_AUTH_WITH_SECOND_FACTOR: &str = "#\n# /etc/pam.d/common-auth - authentication settings common to all services\n#\n\n# here are the per-package modules (the \"Primary\" block)\nauth\t[success=2 default=ignore]\tpam_unix.so nullok\nauth\t[success=1 default=ignore]\tpam_sss.so use_first_pass\n# here's the fallback if no module succeeds\nauth\trequisite\t\t\tpam_deny.so\n# site-added second factor, required after the password check succeeds\nauth\trequired\t\t\tpam_google_authenticator.so\nauth\trequired\t\t\tpam_permit.so\n";
 
-// @spec:AC-106
 #[test]
 fn face_line_jumps_over_the_password_module_only_and_the_second_factor_still_runs() {
     let tree = Tree::new();
@@ -1032,7 +1023,6 @@ fn face_line_jumps_over_the_password_module_only_and_the_second_factor_still_run
     );
 }
 
-// @spec:AC-105 @spec:AC-106
 #[test]
 fn upgrade_moves_an_earlier_installed_face_line_from_the_top_to_after_faillock_preauth() {
     let tree = arch();

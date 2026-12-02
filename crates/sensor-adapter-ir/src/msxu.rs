@@ -175,7 +175,6 @@ mod tests {
         .concat()
     }
 
-    // @spec:AC-011
     #[test]
     fn finds_the_microsoft_unit_by_guid_on_the_requested_interface() {
         let unit = find_unit(&camera_descriptors(), 2).unwrap();
@@ -184,7 +183,6 @@ mod tests {
         assert_eq!(supported, vec![2, 3, 6, 7, 8, 9]);
     }
 
-    // @spec:AC-011
     #[test]
     fn ignores_the_unit_on_other_interfaces_and_other_guids() {
         assert_eq!(find_unit(&camera_descriptors(), 0), None);

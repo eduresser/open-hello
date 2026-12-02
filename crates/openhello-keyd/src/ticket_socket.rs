@@ -224,21 +224,18 @@ mod tests {
     }
 
     #[test]
-    // @spec:AC-127
     fn a_peer_whose_uid_is_not_openhellod_is_refused() {
         let (server, _client) = UnixStream::pair().unwrap();
         assert!(!peer_allowed(&server, &config(my_uid() + 1, None)));
     }
 
     #[test]
-    // @spec:AC-127
     fn a_peer_whose_uid_matches_openhellod_is_allowed() {
         let (server, _client) = UnixStream::pair().unwrap();
         assert!(peer_allowed(&server, &config(my_uid(), None)));
     }
 
     #[test]
-    // @spec:AC-127
     fn an_unexpected_executable_is_refused_even_with_a_matching_uid() {
         let (server, _client) = UnixStream::pair().unwrap();
         let config = config(my_uid(), Some("/nonexistent/openhellod".into()));

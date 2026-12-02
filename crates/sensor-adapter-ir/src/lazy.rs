@@ -193,7 +193,6 @@ mod tests {
         Fixture { lazy: LazyCapture::new(opener, start), opened, released, start }
     }
 
-    // @spec:AC-011
     #[test]
     fn camera_is_not_opened_until_a_frame_is_requested() {
         let fixture = fixture(None);
@@ -210,7 +209,6 @@ mod tests {
         assert_eq!(fixture.opened.load(Ordering::SeqCst), 1);
     }
 
-    // @spec:AC-011
     #[test]
     fn camera_is_released_after_the_idle_period_and_reopened_on_the_next_frame() {
         let mut fixture = fixture(None);
@@ -241,7 +239,6 @@ mod tests {
         assert!(!fixture.lazy.release_if_idle(fixture.start + Duration::from_secs(60), IDLE_RELEASE));
     }
 
-    // @spec:AC-011
     #[test]
     fn capture_error_releases_the_camera_so_the_next_call_starts_fresh() {
         let mut fixture = fixture(Some(PROBE_FRAMES_FOR_TEST + 1));
@@ -291,7 +288,6 @@ mod tests {
         Restarting { lazy, attempts, pauses, log, start }
     }
 
-    // @spec:AC-075
     #[test]
     fn a_start_that_fails_once_or_twice_is_restarted_with_the_requested_pauses() {
         for (failures, pauses) in [(1, vec![Duration::from_millis(500)]), (2, RESTART_PAUSES.to_vec())] {
@@ -303,7 +299,6 @@ mod tests {
         }
     }
 
-    // @spec:AC-075
     #[test]
     fn a_start_that_fails_three_times_reports_the_incomplete_frames_error() {
         let mut fixture = restarting(3, incomplete);
@@ -314,7 +309,6 @@ mod tests {
         assert!(!fixture.lazy.is_open());
     }
 
-    // @spec:AC-075
     #[test]
     fn other_start_failures_are_not_restarted() {
         let unplugged: fn() -> SensorError = || SensorError::NoDevice("gone".into());
@@ -327,7 +321,6 @@ mod tests {
         }
     }
 
-    // @spec:AC-075
     // @principle:P-010
     #[test]
     fn session_events_are_logged_with_timings_and_never_carry_frame_bytes() {

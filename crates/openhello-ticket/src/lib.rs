@@ -367,7 +367,6 @@ mod tests {
         );
     }
 
-    // @spec:AC-020
     #[test]
     fn expired_ticket_is_refused() {
         let (issuer, mut verifier, clock) = pair();
@@ -383,7 +382,6 @@ mod tests {
         assert_eq!(TicketError::Expired.to_string(), "ticket has expired");
     }
 
-    // @spec:AC-021
     #[test]
     fn second_use_of_the_same_ticket_is_refused() {
         let (issuer, mut verifier, _) = pair();
@@ -394,7 +392,6 @@ mod tests {
         assert_eq!(verifier.verify(&other, UID), Ok(()));
     }
 
-    // @spec:AC-022
     #[test]
     fn tampered_mac_is_refused() {
         let (issuer, mut verifier, _) = pair();
@@ -403,7 +400,6 @@ mod tests {
         assert_eq!(verifier.verify(&bytes, UID), Err(TicketError::InvalidMac));
     }
 
-    // @spec:AC-022
     #[test]
     fn tampered_body_is_refused() {
         let (issuer, mut verifier, _) = pair();
@@ -415,7 +411,6 @@ mod tests {
         assert_eq!(verifier.verify(&rewritten, 0), Err(TicketError::InvalidMac));
     }
 
-    // @spec:AC-022
     #[test]
     fn ticket_for_another_user_is_refused_and_not_consumed() {
         let (issuer, mut verifier, _) = pair();
@@ -427,7 +422,6 @@ mod tests {
         assert_eq!(verifier.verify(&bytes, UID), Ok(()));
     }
 
-    // @spec:AC-022
     #[test]
     fn ticket_signed_with_another_key_is_refused() {
         let (_, mut verifier, clock) = pair();
@@ -474,7 +468,6 @@ mod tests {
         assert_eq!(verifier.tracked_nonces(), 0);
     }
 
-    // @spec:AC-111
     #[test]
     fn a_ticket_carries_its_bound_challenge_digest_and_tampering_with_it_invalidates_the_mac() {
         let (issuer, mut verifier, _) = pair();

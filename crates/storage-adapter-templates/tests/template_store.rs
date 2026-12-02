@@ -21,7 +21,6 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-// @spec:AC-009
 // @principle:P-006
 #[test]
 fn stored_template_is_authenticated_ciphertext_not_a_raw_embedding() {
@@ -38,7 +37,6 @@ fn stored_template_is_authenticated_ciphertext_not_a_raw_embedding() {
     assert_eq!(store.get(UID).unwrap(), plaintext);
 }
 
-// @spec:AC-010
 // @principle:P-006
 #[test]
 fn any_modified_byte_makes_the_template_unavailable() {
@@ -126,7 +124,6 @@ fn overwriting_a_template_reuses_the_existing_key() {
     assert_eq!(store.get(UID).unwrap(), b"second");
 }
 
-// @spec:AC-014
 // @principle:P-008
 #[test]
 fn purge_destroys_the_tpm_key_and_removes_the_file() {

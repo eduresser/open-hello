@@ -134,7 +134,6 @@ mod tests {
         assert!(async_io::block_on(deny.authorize(Action::Purge, &caller(1000), 1000)).is_err());
     }
 
-    // @spec:AC-034
     #[test]
     fn other_users_are_refused_without_consulting_polkit() {
         let (allow, client) = authorizer(Ok(true));
@@ -145,7 +144,6 @@ mod tests {
         assert!(client.asked.lock().unwrap().is_empty());
     }
 
-    // @spec:AC-034
     #[test]
     fn root_may_act_on_any_uid_subject_to_polkit() {
         let (allow, client) = authorizer(Ok(true));

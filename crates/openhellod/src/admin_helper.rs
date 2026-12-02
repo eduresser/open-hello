@@ -414,7 +414,6 @@ mod tests {
         assert_eq!(uid_for_user_name("no-such-openhello-test-account"), None);
     }
 
-    // @spec:AC-160
     #[test]
     fn check_auth_round_trips_the_decoded_action_id_and_bus_name_to_the_checker() {
         let (server, mut client) = pair();
