@@ -76,7 +76,4 @@ for format in deb rpm archlinux; do
   VERSION="$VERSION" nfpm package --config packaging/nfpm.yaml --packager "$format" --target dist/
 done
 (cd dist && sha256sum ./*.deb ./*.rpm ./*.pkg.tar.zst > SHA256SUMS)
-if [ -n "${OPENHELLO_SIGNING_KEY:-}" ]; then
-  "$REPO/scripts/sign-release.sh" dist "$OPENHELLO_SIGNING_KEY"
-fi
 ls -lh dist/*.deb dist/*.rpm dist/*.pkg.tar.zst
