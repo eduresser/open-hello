@@ -1,84 +1,84 @@
 {
   "feature": "privilege-separation",
-  "timestamp": "2026-12-02T04:05:18.574Z",
-  "gitRev": "7af2dbd",
+  "timestamp": "2026-12-02T04:14:05.094Z",
+  "gitRev": "518e1ec",
   "command": "cargo test",
   "reporter": "exitcode",
-  "exitCode": 101,
+  "exitCode": 0,
   "testsParsed": 0,
   "results": {
     "AC-117": {
-      "status": "fail",
+      "status": "pass",
       "testName": null,
       "method": "exitcode"
     },
     "AC-118": {
-      "status": "fail",
+      "status": "pass",
       "testName": null,
       "method": "exitcode"
     },
     "AC-119": {
-      "status": "fail",
+      "status": "pass",
       "testName": null,
       "method": "exitcode"
     },
     "AC-120": {
-      "status": "fail",
+      "status": "pass",
       "testName": null,
       "method": "exitcode"
     },
     "AC-121": {
-      "status": "fail",
+      "status": "pass",
       "testName": null,
       "method": "exitcode"
     },
     "AC-122": {
-      "status": "fail",
+      "status": "pass",
       "testName": null,
       "method": "exitcode"
     },
     "AC-123": {
-      "status": "fail",
+      "status": "pass",
       "testName": null,
       "method": "exitcode"
     },
     "AC-124": {
-      "status": "fail",
+      "status": "pass",
       "testName": null,
       "method": "exitcode"
     },
     "AC-125": {
-      "status": "fail",
+      "status": "pass",
       "testName": null,
       "method": "exitcode"
     },
     "AC-126": {
-      "status": "fail",
+      "status": "pass",
       "testName": null,
       "method": "exitcode"
     },
     "AC-127": {
-      "status": "fail",
+      "status": "pass",
       "testName": null,
       "method": "exitcode"
     },
     "AC-128": {
-      "status": "fail",
+      "status": "pass",
       "testName": null,
       "method": "exitcode"
     },
     "AC-129": {
-      "status": "fail",
+      "status": "pass",
       "testName": null,
       "method": "exitcode"
     },
     "AC-130": {
-      "status": "fail",
+      "status": "pass",
       "testName": null,
       "method": "exitcode"
     },
     "AC-160": {
-      "status": "fail",
+      "status": "pass",
       "testName": null,
       "method": "exitcode"
     }
