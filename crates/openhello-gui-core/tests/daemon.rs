@@ -164,7 +164,6 @@ fn my_uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
-// @spec:AC-058
 #[test]
 fn the_real_client_enrolls_over_dbus_and_reads_the_preview_and_the_combined_status() {
     let rig = rig();
@@ -191,7 +190,6 @@ fn the_real_client_enrolls_over_dbus_and_reads_the_preview_and_the_combined_stat
     protectors.purge(uid).unwrap();
 }
 
-// @spec:AC-061
 #[test]
 fn a_busy_camera_reaches_the_real_client_as_a_typed_camera_busy_error() {
     let rig = rig();
@@ -207,7 +205,6 @@ fn a_busy_camera_reaches_the_real_client_as_a_typed_camera_busy_error() {
     client.enroll_discard(&handle).unwrap();
 }
 
-// @spec:AC-070
 #[test]
 fn the_real_client_checks_readiness_and_gets_a_typed_error_when_the_camera_is_busy() {
     let rig = rig();
@@ -220,7 +217,6 @@ fn the_real_client_checks_readiness_and_gets_a_typed_error_when_the_camera_is_bu
     assert_eq!(error.kind, ClientErrorKind::CameraBusy);
 }
 
-// @spec:AC-066
 #[test]
 fn the_real_client_tests_the_face_and_removes_it_after_confirmation() {
     let rig = rig();

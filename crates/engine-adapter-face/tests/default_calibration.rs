@@ -28,7 +28,6 @@ fn decision_at_cosine(calibration: FarCalibration, cosine: f32) -> bool {
         .unwrap()
 }
 
-// @spec:AC-036
 #[test]
 fn engine_calibration_loads_without_a_file_and_uses_the_embedded_threshold_at_1e_5() {
     let calibration = FarCalibration::load(None).unwrap();
@@ -37,7 +36,6 @@ fn engine_calibration_loads_without_a_file_and_uses_the_embedded_threshold_at_1e
     assert!(!decision_at_cosine(calibration, 0.70));
 }
 
-// @spec:AC-036
 #[test]
 fn the_daemon_default_threshold_sits_between_the_measured_infrared_impostor_and_genuine_scores() {
     let calibration = FarCalibration::load(None).unwrap();
@@ -45,7 +43,6 @@ fn the_daemon_default_threshold_sits_between_the_measured_infrared_impostor_and_
     assert!((0.75..0.80).contains(&threshold), "{threshold}");
 }
 
-// @spec:AC-037
 #[test]
 fn a_valid_file_overrides_the_embedded_table() {
     let dir = tempfile::tempdir().unwrap();
@@ -68,7 +65,6 @@ fn a_valid_file_overrides_the_embedded_table() {
     }
 }
 
-// @spec:AC-038
 #[test]
 fn truncated_wrong_marker_and_inconsistent_files_fail_explicitly_without_the_embedded_table() {
     let dir = tempfile::tempdir().unwrap();

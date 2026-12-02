@@ -70,7 +70,6 @@ fn disable_core_dumps() {
 mod tests {
     use super::disable_core_dumps;
 
-    // @spec:AC-128
     #[test]
     fn disabling_core_dumps_clears_the_process_dumpable_flag() {
         disable_core_dumps();

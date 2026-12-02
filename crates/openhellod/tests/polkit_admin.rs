@@ -52,7 +52,6 @@ fn a_uid_without_an_account_gets_no_rule() {
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
-// @spec:AC-121
 #[test]
 fn the_rule_checks_both_name_and_uid_so_a_reused_name_with_a_different_uid_does_not_match() {
     let rule = admin_rule("bob", 1001, false);
@@ -60,7 +59,6 @@ fn the_rule_checks_both_name_and_uid_so_a_reused_name_with_a_different_uid_does_
     assert!(rule.contains("polkit.spawn([\"id\", \"-u\", \"bob\"]).trim() == \"1001\""));
 }
 
-// @spec:AC-122
 #[test]
 fn prune_stale_removes_rules_whose_uid_no_longer_resolves_to_an_account() {
     let dir = tempfile::tempdir().unwrap();

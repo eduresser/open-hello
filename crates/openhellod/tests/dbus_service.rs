@@ -259,7 +259,6 @@ fn serve_untouchable(bus: &PrivateBus, authorizer: Arc<dyn Authorizer>) {
     serve_core(bus, authorizer, core);
 }
 
-// @spec:AC-108
 #[test]
 fn another_user_cannot_verify_my_account_and_the_camera_stays_off() {
     let bus = PrivateBus::start();
@@ -274,7 +273,6 @@ fn another_user_cannot_verify_my_account_and_the_camera_stays_off() {
     assert!(error.to_string().contains("AuthFailed"), "{error}");
 }
 
-// @spec:AC-109
 #[test]
 fn only_root_can_identify_and_the_camera_stays_off_for_everyone_else() {
     let bus = PrivateBus::start();
@@ -341,7 +339,6 @@ fn enrolled_storage() -> Box<dyn StorageBackend> {
     Box::new(storage)
 }
 
-// @spec:AC-069
 #[test]
 fn a_busy_camera_reaches_the_client_as_camera_busy_without_internal_detail() {
     let sensor = FailingSensor(|| DaemonError::CameraBusy("sensor capture: /dev/video2 held by pid 4242".into()));
@@ -350,7 +347,6 @@ fn a_busy_camera_reaches_the_client_as_camera_busy_without_internal_detail() {
     assert!(!detail.contains("/dev/video2") && !detail.contains("4242"), "{detail}");
 }
 
-// @spec:AC-069
 #[test]
 fn a_stuck_infrared_stream_reaches_the_client_as_sensor_stuck() {
     let sensor = FailingSensor(|| DaemonError::SensorStuck("sensor capture: no alternation".into()));
@@ -359,7 +355,6 @@ fn a_stuck_infrared_stream_reaches_the_client_as_sensor_stuck() {
     assert!(!detail.contains("alternation"), "{detail}");
 }
 
-// @spec:AC-069
 #[test]
 fn a_missing_camera_reaches_the_client_as_no_camera() {
     let sensor = FailingSensor(|| DaemonError::NoCamera("sensor open: /dev/video2 does not exist".into()));
@@ -368,7 +363,6 @@ fn a_missing_camera_reaches_the_client_as_no_camera() {
     assert!(!detail.contains("/dev/video2"), "{detail}");
 }
 
-// @spec:AC-069
 #[test]
 fn an_unavailable_tpm_reaches_the_client_as_tpm_unavailable() {
     let storage = FailingStorage(|| DaemonError::TpmUnavailable("storage get: tpm2_getcap failed: no TCTI".into()));
@@ -377,7 +371,6 @@ fn an_unavailable_tpm_reaches_the_client_as_tpm_unavailable() {
     assert!(!detail.contains("tpm2_getcap"), "{detail}");
 }
 
-// @spec:AC-069
 #[test]
 fn other_backend_failures_keep_the_generic_failed_error() {
     let sensor = FailingSensor(|| DaemonError::Backend("camera unplugged".into()));
@@ -387,7 +380,6 @@ fn other_backend_failures_keep_the_generic_failed_error() {
 
 const ONLY_METHOD_ALLOWED_TO_RETURN_IMAGE_DATA: &str = "EnrollFrame";
 
-// @spec:AC-064
 // @principle:P-003
 #[test]
 fn no_method_returns_embeddings_templates_or_byte_arrays() {
@@ -445,7 +437,6 @@ fn my_uid() -> u32 {
     std::fs::metadata("/proc/self").map(|m| std::os::unix::fs::MetadataExt::uid(&m)).unwrap()
 }
 
-// @spec:AC-056
 #[test]
 fn status_reports_no_face_for_the_caller_and_refuses_other_users_without_polkit() {
     let bus = PrivateBus::start();
@@ -461,7 +452,6 @@ fn status_reports_no_face_for_the_caller_and_refuses_other_users_without_polkit(
     assert!(polkit.asked.lock().unwrap().is_empty());
 }
 
-// @spec:AC-057
 #[test]
 fn status_follows_enrollment_commit_and_purge() {
     let bus = PrivateBus::start();
@@ -480,7 +470,6 @@ fn status_follows_enrollment_commit_and_purge() {
     assert!(!proxy.call::<_, _, bool>("GetStatus", &(uid,)).unwrap());
 }
 
-// @spec:AC-013
 // @principle:P-009
 #[test]
 fn a_caller_that_is_neither_the_target_user_nor_root_cannot_start_enrollment() {
@@ -496,7 +485,6 @@ fn a_caller_that_is_neither_the_target_user_nor_root_cannot_start_enrollment() {
     assert!(polkit.asked.lock().unwrap().is_empty());
 }
 
-// @spec:AC-013
 // @principle:P-009
 #[test]
 fn polkit_denial_refuses_enrollment_and_creates_no_session() {
@@ -629,7 +617,6 @@ fn wait_until(what: &str, condition: impl Fn() -> bool) {
     }
 }
 
-// @spec:AC-040
 #[test]
 fn a_caller_that_disconnects_stops_the_capture_and_a_queued_call_of_a_dead_caller_never_starts() {
     let bus = PrivateBus::start();
@@ -660,7 +647,6 @@ fn a_caller_that_disconnects_stops_the_capture_and_a_queued_call_of_a_dead_calle
     assert_eq!(probe.auth_ends.load(Ordering::SeqCst), 1);
 }
 
-// @spec:AC-047
 #[test]
 fn an_enrollment_whose_owner_leaves_is_discarded_and_the_camera_is_released() {
     let bus = PrivateBus::start();
@@ -679,7 +665,6 @@ fn an_enrollment_whose_owner_leaves_is_discarded_and_the_camera_is_released() {
     assert!(error.contains("not valid in the current state"), "{error}");
 }
 
-// @spec:AC-047
 #[test]
 fn an_enrollment_that_is_committed_or_discarded_by_its_owner_is_not_discarded_again_when_it_leaves() {
     let bus = PrivateBus::start();
@@ -726,7 +711,6 @@ fn capture_once(proxy: &zbus::blocking::Proxy<'_>, handle: &str) {
     proxy.call::<_, _, (String, String, u32, u32)>("EnrollCapture", &(handle,)).unwrap();
 }
 
-// @spec:AC-063
 #[test]
 fn the_owner_receives_the_latest_frame_as_a_sealed_read_only_memory_file() {
     use std::os::fd::AsRawFd;
@@ -767,7 +751,6 @@ fn serve_with_captured_session(owner_uid: u32, authorized: bool) -> (PrivateBus,
     (bus, polkit, handle)
 }
 
-// @spec:AC-063
 #[test]
 fn the_preview_refuses_unknown_handles_and_sessions_without_a_frame() {
     let (bus, _) = serve_preview(true);
@@ -780,7 +763,6 @@ fn the_preview_refuses_unknown_handles_and_sessions_without_a_frame() {
     assert!(early.to_string().contains("not valid in the current state"), "{early}");
 }
 
-// @spec:AC-063
 // @principle:P-009
 #[test]
 fn the_preview_is_refused_to_another_user_and_without_polkit_authorization() {
@@ -798,7 +780,6 @@ fn the_preview_is_refused_to_another_user_and_without_polkit_authorization() {
     assert_eq!(*polkit.asked.lock().unwrap(), vec!["io.openhello.biometrics.enroll-frame"]);
 }
 
-// @spec:AC-063
 #[test]
 fn a_committed_or_discarded_session_no_longer_serves_its_preview() {
     let (bus, _) = serve_preview(true);
@@ -890,7 +871,6 @@ fn healthy() -> Result<(), DaemonError> {
     Ok(())
 }
 
-// @spec:AC-070
 #[test]
 fn check_ready_succeeds_with_a_healthy_camera_and_tpm_without_capturing_or_asking_polkit() {
     let readiness = check_ready(healthy, healthy);
@@ -899,8 +879,6 @@ fn check_ready_succeeds_with_a_healthy_camera_and_tpm_without_capturing_or_askin
     assert_eq!(readiness.authorizations, 0);
 }
 
-// @spec:AC-070
-// @spec:AC-069
 #[test]
 fn check_ready_reports_a_missing_camera_as_no_camera() {
     let readiness = check_ready(|| Err(DaemonError::NoCamera("/dev/video2 does not exist".into())), healthy);
@@ -910,8 +888,6 @@ fn check_ready_reports_a_missing_camera_as_no_camera() {
     assert_eq!(readiness.captures, 0);
 }
 
-// @spec:AC-070
-// @spec:AC-069
 #[test]
 fn check_ready_reports_a_busy_camera_as_camera_busy() {
     let readiness = check_ready(|| Err(DaemonError::CameraBusy("VIDIOC_S_FMT: busy".into())), healthy);
@@ -919,8 +895,6 @@ fn check_ready_reports_a_busy_camera_as_camera_busy() {
     assert_eq!(readiness.captures, 0);
 }
 
-// @spec:AC-070
-// @spec:AC-069
 #[test]
 fn check_ready_reports_an_unavailable_tpm_as_tpm_unavailable() {
     let readiness = check_ready(healthy, || Err(DaemonError::TpmUnavailable("tpm2_getcap failed".into())));
@@ -965,7 +939,6 @@ fn switching_sudo_to_the_own_password_needs_polkit_and_purge_restores_it() {
     assert_eq!(proxy(&conn).call::<_, _, String>("GetSudoPolicy", &(my_uid(),)).unwrap(), "root-password");
 }
 
-// @spec:AC-095
 #[test]
 fn switching_back_needs_its_own_polkit_action_and_removes_both_rules() {
     let bus = PrivateBus::start();
@@ -983,7 +956,6 @@ fn switching_back_needs_its_own_polkit_action_and_removes_both_rules() {
     assert_eq!(proxy(&conn).call::<_, _, String>("RestoreRootPasswordForSudo", &(my_uid(),)).unwrap(), "root-password");
 }
 
-// @spec:AC-095
 #[test]
 fn a_polkit_refusal_keeps_the_switch_in_place() {
     let bus = PrivateBus::start();
@@ -1027,7 +999,6 @@ fn polkit_rule(fake: &FakeSudo) -> std::path::PathBuf {
     fake.dir.path().join(format!("etc/polkit-1/rules.d/49-openhello-uid{}.rules", my_uid()))
 }
 
-// @spec:AC-123
 #[test]
 fn a_polkit_write_failure_rolls_back_the_sudoers_drop_in() {
     let bus = PrivateBus::start();
@@ -1068,7 +1039,6 @@ impl StorageBackend for FailingPurgeStorage {
     }
 }
 
-// @spec:AC-123
 #[test]
 fn purge_restores_the_sudo_policy_even_when_the_backend_purge_fails() {
     let bus = PrivateBus::start();
@@ -1146,7 +1116,6 @@ fn sign_in_from_another_process(bus: &PrivateBus) -> String {
     format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
 }
 
-// @spec:AC-110
 #[test]
 fn a_sign_in_process_reuses_its_match_once_then_needs_a_fresh_check_and_others_get_their_own() {
     let bus = PrivateBus::start();
@@ -1165,13 +1134,11 @@ fn a_sign_in_process_reuses_its_match_once_then_needs_a_fresh_check_and_others_g
     assert!(captures.load(Ordering::SeqCst) > after_second_check, "another process is checked afresh, never from the first process's cache");
 }
 
-// @spec:AC-110
 #[test]
 fn the_reusable_window_is_ten_seconds_not_the_old_sixty() {
     assert_eq!(openhellod::dbus_service::SIGN_IN_COOLDOWN, std::time::Duration::from_secs(10));
 }
 
-// @spec:AC-110
 #[test]
 fn a_match_older_than_the_window_is_no_longer_reusable() {
     let bus = PrivateBus::start();
@@ -1197,7 +1164,6 @@ fn a_refused_face_sends_that_process_to_the_password_without_the_camera() {
     assert_eq!(captures.load(Ordering::SeqCst), first);
 }
 
-// @spec:AC-108
 #[test]
 fn a_refused_cross_uid_sign_in_request_never_poisons_the_callers_own_decision() {
     let bus = PrivateBus::start();

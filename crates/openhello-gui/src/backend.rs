@@ -484,8 +484,6 @@ mod tests {
         names
     }
 
-    // @spec:AC-058
-    // @spec:AC-094
     #[test]
     fn the_worker_walks_welcome_identity_capture_and_done() {
         let mut harness = harness(DemoMode::default());
@@ -496,7 +494,6 @@ mod tests {
         assert_eq!(names(&seen), ["welcome", "identity", "capture", "capture-frame", "saving", "done"]);
     }
 
-    // @spec:AC-062
     #[test]
     fn cancel_during_capture_stops_the_frames_and_returns_to_welcome() {
         let mut harness = harness(DemoMode { hold: true, ..DemoMode::default() });
@@ -509,7 +506,6 @@ mod tests {
         assert!(harness.events.try_recv().is_err());
     }
 
-    // @spec:AC-070
     #[test]
     fn a_blocked_computer_shows_the_cause_and_start_creates_no_capture() {
         let mut harness = harness(DemoMode { blocked: true, ..DemoMode::default() });
@@ -525,7 +521,6 @@ mod tests {
         assert!(harness.events.try_recv().is_err());
     }
 
-    // @spec:AC-065
     #[test]
     fn test_reports_recognized_for_an_enrolled_user() {
         let mut harness = harness(DemoMode { enrolled: true, ..DemoMode::default() });
@@ -536,7 +531,6 @@ mod tests {
         assert_eq!(names(&result), ["recognized"]);
     }
 
-    // @spec:AC-066
     #[test]
     fn remove_erases_the_face_and_returns_to_the_not_set_up_welcome() {
         let mut harness = harness(DemoMode { enrolled: true, ..DemoMode::default() });
@@ -557,8 +551,6 @@ mod tests {
         assert_eq!((names(&first), names(&second)), (vec!["failed"], vec!["failed"]));
     }
 
-    // @spec:AC-066
-    // @spec:AC-071
     #[test]
     fn removal_from_an_error_screen_returns_to_the_welcome_with_the_face_not_set_up() {
         let mut harness = refused_camera_harness();
@@ -572,8 +564,6 @@ mod tests {
         assert_eq!(names(&after), ["welcome"]);
     }
 
-    // @spec:AC-071
-    // @spec:AC-073
     #[test]
     fn a_blocked_computer_with_a_face_shows_the_main_screen_with_the_cause_and_still_deletes() {
         let mut harness = harness(DemoMode { enrolled: true, blocked: true, ..DemoMode::default() });
@@ -585,7 +575,6 @@ mod tests {
         assert_eq!(names(&after), ["blocked"]);
     }
 
-    // @spec:AC-073
     #[test]
     fn the_main_screen_of_a_working_computer_is_not_blocked() {
         let mut harness = harness(DemoMode { enrolled: true, ..DemoMode::default() });
@@ -594,7 +583,6 @@ mod tests {
         assert_eq!(names(&first), ["manage"]);
     }
 
-    // @spec:AC-058
     #[test]
     fn set_up_again_from_the_main_screen_goes_straight_to_the_identity_step() {
         let mut harness = harness(DemoMode { enrolled: true, ..DemoMode::default() });
@@ -605,7 +593,6 @@ mod tests {
         assert_eq!(names(&seen), ["identity", "capture", "capture-frame", "saving", "done"]);
     }
 
-    // @spec:AC-071
     #[test]
     fn a_status_that_cannot_be_read_shows_an_error_and_a_removal_that_cannot_finish_stays_there() {
         let mut harness = harness(DemoMode { fail: true, ..DemoMode::default() });
@@ -625,8 +612,6 @@ mod tests {
         harness.until(|event| matches!(event, Event::TestResult(_) | Event::Failed(_))).pop().expect("a result arrives")
     }
 
-    // @spec:AC-065
-    // @spec:AC-072
     #[test]
     fn the_final_screen_runs_the_test_and_shows_the_result_in_place() {
         let mut harness = cycling_harness(false);
@@ -639,7 +624,6 @@ mod tests {
         assert!(harness.events.try_recv().is_err());
     }
 
-    // @spec:AC-074
     #[test]
     fn a_test_that_is_not_recognized_or_cannot_run_stays_on_the_page_and_can_be_repeated() {
         let mut harness = cycling_harness(true);
@@ -652,7 +636,6 @@ mod tests {
         assert!(harness.events.try_recv().is_err());
     }
 
-    // @spec:AC-074
     #[test]
     fn set_up_again_after_a_failed_test_on_the_final_screen_restarts_the_enrollment() {
         let mut harness = cycling_harness(false);
@@ -677,7 +660,6 @@ mod tests {
         assert_eq!(names(&after), ["sudo-changed", "sudo-switched"]);
     }
 
-    // @spec:AC-095
     #[test]
     fn the_home_switch_turns_admin_prompts_off_again_and_back_on() {
         let mut harness = harness(DemoMode { enrolled: true, sudo_asks_root: true, ..DemoMode::default() });

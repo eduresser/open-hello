@@ -173,7 +173,6 @@ fn release_problems(distro: &str, name: &str, s: &Scenario) -> Vec<String> {
     problems
 }
 
-// @spec:AC-090
 #[test]
 fn released_password_signs_in_without_prompt_on_each_covered_distribution_stack() {
     let runs = runs();
@@ -244,7 +243,6 @@ fn stale_token_fails_without_prompt_and_setcred_never_sees_the_typed_password() 
     }
 }
 
-// @spec:AC-082
 #[test]
 fn capture_line_placed_by_enable_sees_only_the_typed_password_that_pam_unix_verified() {
     let runs = runs();

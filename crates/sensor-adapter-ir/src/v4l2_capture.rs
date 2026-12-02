@@ -318,7 +318,6 @@ mod tests {
         assert!(!is_complete(0, 0, 230_400));
     }
 
-    // @spec:AC-075
     #[test]
     fn the_incomplete_frames_error_carries_the_count_and_the_last_bad_buffer() {
         let error = incomplete_frames_error(125_524, BUF_FLAG_ERROR, 230_400);
@@ -334,7 +333,6 @@ mod tests {
         assert!(matches!(error, SensorError::NoDevice(_)));
     }
 
-    // @spec:AC-070
     #[test]
     fn probe_reports_a_missing_device_without_streaming() {
         let error = V4l2Camera::probe("/dev/openhello-no-such-camera").unwrap_err();

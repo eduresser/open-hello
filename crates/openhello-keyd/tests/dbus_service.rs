@@ -166,7 +166,6 @@ fn assert_refused(error: zbus::Error, action: &str) {
     assert!(text.contains("may not act"), "{text}");
 }
 
-// @spec:AC-034
 #[test]
 fn a_caller_that_is_not_the_target_user_cannot_provision_set_a_pin_or_purge() {
     let rig = rig();
@@ -220,7 +219,6 @@ fn a_caller_that_is_not_the_target_user_cannot_provision_set_a_pin_or_purge() {
     protectors.purge(victim).unwrap();
 }
 
-// @spec:AC-034
 #[test]
 fn the_target_user_provisions_sets_a_pin_and_purges_through_polkit() {
     let rig = rig();
@@ -260,7 +258,6 @@ fn the_target_user_provisions_sets_a_pin_and_purges_through_polkit() {
     );
 }
 
-// @spec:AC-056
 #[test]
 fn status_reports_key_and_pin_for_the_caller_and_refuses_other_users_without_polkit() {
     let rig = rig();

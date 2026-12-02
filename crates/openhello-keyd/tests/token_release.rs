@@ -208,7 +208,6 @@ impl LogSink for Lines {
     }
 }
 
-// @spec:AC-086
 #[test]
 fn the_secret_is_released_once_and_only_against_a_fresh_ticket_for_that_user() {
     let rig = rig();
@@ -262,7 +261,6 @@ fn the_secret_is_released_once_and_only_against_a_fresh_ticket_for_that_user() {
     );
 }
 
-// @spec:AC-111
 #[test]
 fn a_ticket_bound_to_one_challenge_refuses_to_sign_a_different_one() {
     let rig = rig();
@@ -289,7 +287,6 @@ fn a_ticket_bound_to_one_challenge_refuses_to_sign_a_different_one() {
     assert_eq!(secret, PASSWORD.as_bytes());
 }
 
-// @spec:AC-111
 #[test]
 fn a_grant_with_no_bound_challenge_still_signs_any_challenge_as_before() {
     let rig = rig();
@@ -306,7 +303,6 @@ fn a_grant_with_no_bound_challenge_still_signs_any_challenge_as_before() {
     );
 }
 
-// @spec:AC-087
 #[test]
 fn only_a_root_peer_seals_and_bad_requests_leave_the_secret_unchanged() {
     let rig = rig();
@@ -353,7 +349,6 @@ fn only_a_root_peer_seals_and_bad_requests_leave_the_secret_unchanged() {
     );
 }
 
-// @spec:AC-088
 #[test]
 fn the_password_never_reaches_non_root_replies_logs_or_the_store() {
     let rig = rig();
@@ -389,7 +384,6 @@ fn the_password_never_reaches_non_root_replies_logs_or_the_store() {
     assert!(!files_contain(&rig.config.store_dir, PASSWORD.as_bytes()));
 }
 
-// @spec:AC-080
 #[test]
 fn a_changed_shadow_entry_withholds_and_discards_the_secret() {
     let rig = rig();
@@ -415,7 +409,6 @@ fn a_changed_shadow_entry_withholds_and_discards_the_secret() {
     assert_eq!(served.released_with_fresh_grant(), b"");
 }
 
-// @spec:AC-107
 #[test]
 fn a_damaged_secret_is_withheld_distinctly_from_no_secret_ever_being_held() {
     let rig = rig();
@@ -548,7 +541,6 @@ fn released_for(protectors: &Protectors, uid: u32) -> Option<String> {
         .map(|secret| secret.as_str().to_string())
 }
 
-// @spec:AC-092
 #[test]
 fn a_password_for_a_user_who_never_finishes_enrolling_lives_only_in_memory_and_expires() {
     let rig = rig();

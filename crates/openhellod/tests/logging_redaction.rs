@@ -100,7 +100,6 @@ fn forbidden_renderings() -> Vec<String> {
     ]
 }
 
-// @spec:AC-015
 // @principle:P-010
 #[test]
 fn a_full_cycle_at_trace_verbosity_never_logs_frame_or_template_bytes() {
@@ -126,7 +125,6 @@ fn a_full_cycle_at_trace_verbosity_never_logs_frame_or_template_bytes() {
     }
 }
 
-// @spec:AC-064
 // @principle:P-010
 #[test]
 fn an_enrollment_with_preview_never_logs_the_frame_bytes() {

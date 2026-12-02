@@ -110,7 +110,6 @@ fn describe(method: &str, error: zbus::Error) -> String {
 mod tests {
     use super::*;
 
-    // @spec:AC-069
     #[test]
     fn each_failure_cause_gets_its_own_sentence_and_other_errors_keep_the_generic_form() {
         let say = |name: &str| describe_refusal("Verify", name, Some("detail"));
@@ -121,8 +120,6 @@ mod tests {
         assert_eq!(say("org.freedesktop.DBus.Error.Failed"), "Verify refused (org.freedesktop.DBus.Error.Failed): detail");
     }
 
-    // @spec:AC-108
-    // @spec:AC-109
     #[test]
     fn auth_failed_tells_the_caller_it_needs_root_or_its_own_uid() {
         let verify = describe_refusal("Verify", AUTH_FAILED, Some("detail"));
@@ -145,7 +142,6 @@ mod tests {
         file
     }
 
-    // @spec:AC-063
     #[test]
     fn the_preview_file_is_read_from_the_start_and_only_when_its_size_matches() {
         let pixels = [1u8, 2, 3, 4, 5, 6];

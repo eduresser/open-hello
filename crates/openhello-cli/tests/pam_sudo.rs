@@ -964,7 +964,6 @@ impl Drop for PrivateBus {
     }
 }
 
-// @spec:AC-027
 #[test]
 fn a_matching_face_authenticates_the_service_without_a_password_prompt() {
     let rig = rig();
@@ -990,7 +989,6 @@ fn a_matching_face_authenticates_the_service_without_a_password_prompt() {
     });
 }
 
-// @spec:AC-029
 #[test]
 fn a_different_face_or_another_key_in_the_public_key_file_is_not_accepted_and_the_stack_continues()
 {
@@ -1036,7 +1034,6 @@ fn a_different_face_or_another_key_in_the_public_key_file_is_not_accepted_and_th
     });
 }
 
-// @spec:AC-030
 #[test]
 fn a_missing_keyd_or_openhellod_falls_through_within_five_seconds() {
     let rig = rig();
@@ -1077,7 +1074,6 @@ fn a_missing_keyd_or_openhellod_falls_through_within_five_seconds() {
     });
 }
 
-// @spec:AC-041
 #[test]
 fn the_module_waits_for_the_daemon_attempt_budget_and_gives_up_only_within_its_own_budget() {
     let rig = rig();
@@ -1243,7 +1239,6 @@ fn the_built_module_declares_libpam_as_a_needed_library() {
     );
 }
 
-// @spec:AC-028
 #[test]
 fn a_local_interactive_service_authenticates_a_face_without_privilege_and_falls_back_on_a_miss() {
     assert_ne!(
@@ -1293,8 +1288,6 @@ fn a_local_interactive_service_authenticates_a_face_without_privilege_and_falls_
 }
 
 // @covers:AC-028-pam-path
-// @spec:AC-098
-// @spec:AC-103
 #[test]
 fn the_common_stack_placement_acts_on_allow_listed_services_and_ignores_the_rest_remote_and_root() {
     let rig = rig();
@@ -1372,7 +1365,6 @@ fn the_common_stack_placement_acts_on_allow_listed_services_and_ignores_the_rest
 
 const OTHER_ACCOUNT: &str = "nobody";
 
-// @spec:AC-096
 #[test]
 fn another_user_asking_for_my_account_gets_a_password_prompt() {
     let rig = rig();
@@ -1400,7 +1392,6 @@ fn another_user_asking_for_my_account_gets_a_password_prompt() {
     });
 }
 
-// @spec:AC-097
 #[test]
 fn a_polkit_prompt_answered_for_another_identity_does_not_use_the_face() {
     let rig = rig();
@@ -1568,7 +1559,6 @@ fn write_frame(stream: &mut UnixStream, tag: u8, body: &[u8]) -> std::io::Result
     stream.write_all(&frame)
 }
 
-// @spec:AC-046
 #[test]
 fn an_interrupt_while_the_camera_waits_ends_the_module_at_once_and_hands_the_signal_back_to_the_caller() {
     let rig = rig();
@@ -1629,7 +1619,6 @@ fn released_to_root(services: &Services, accepted: &'static str) -> Stack {
     }
 }
 
-// @spec:AC-078
 #[test]
 fn release_after_a_face_match_hands_the_keyring_module_exactly_the_sealed_password() {
     let rig = rig();
@@ -1655,7 +1644,6 @@ fn release_after_a_face_match_hands_the_keyring_module_exactly_the_sealed_passwo
     });
 }
 
-// @spec:AC-079
 #[test]
 fn release_after_a_face_match_ignores_and_lets_the_password_module_grant_without_a_prompt() {
     let rig = rig();
@@ -1689,7 +1677,6 @@ fn release_after_a_face_match_ignores_and_lets_the_password_module_grant_without
     });
 }
 
-// @spec:AC-081
 #[test]
 fn release_without_a_sealed_password_grants_by_face_alone_before_the_password_module() {
     let rig = rig();
@@ -1712,7 +1699,6 @@ fn release_without_a_sealed_password_grants_by_face_alone_before_the_password_mo
     });
 }
 
-// @spec:AC-085
 #[test]
 fn release_is_withheld_from_a_non_root_caller_and_the_face_signs_in_as_today() {
     let rig = rig();
@@ -1737,7 +1723,6 @@ fn release_is_withheld_from_a_non_root_caller_and_the_face_signs_in_as_today() {
     });
 }
 
-// @spec:AC-080
 #[test]
 fn release_after_a_password_change_withholds_and_discards_the_secret_and_the_face_signs_in_alone() {
     let rig = rig();
@@ -1843,7 +1828,6 @@ fn polkit_like(services: &Services, accepted: &'static str, typed: &'static str)
     }
 }
 
-// @spec:AC-091
 #[test]
 fn capture_learns_the_password_at_a_polkit_prompt_before_enrollment_and_the_first_face_releases_it() {
     let rig = rig();
@@ -1941,7 +1925,6 @@ fn capture_seals_exactly_once_when_setcred_runs_before_pam_end() {
     });
 }
 
-// @spec:AC-082
 #[test]
 fn capture_seals_a_typed_password_once_the_sign_in_succeeds_with_or_without_setcred() {
     let rig = rig();
@@ -1978,7 +1961,6 @@ fn capture_seals_a_typed_password_once_the_sign_in_succeeds_with_or_without_setc
     });
 }
 
-// @spec:AC-083
 #[test]
 fn capture_replaces_the_sealed_password_with_a_new_one_and_the_next_face_sign_in_releases_it() {
     let rig = rig();
@@ -2013,7 +1995,6 @@ fn capture_replaces_the_sealed_password_with_a_new_one_and_the_next_face_sign_in
     });
 }
 
-// @spec:AC-084
 #[test]
 fn capture_leaves_the_sealed_password_after_a_failed_or_a_released_sign_in() {
     let rig = rig();

@@ -115,7 +115,6 @@ mod tests {
         classify(Refusal { error_name: name.map(String::from), message: "short".into() }).kind
     }
 
-    // @spec:AC-061
     #[test]
     fn daemon_error_names_map_to_typed_failure_kinds_and_keep_the_short_message() {
         assert_eq!(kind_of(Some("io.openhello.Error.CameraBusy")), ClientErrorKind::CameraBusy);

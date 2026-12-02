@@ -165,7 +165,6 @@ mod tests {
         SigningKey::from_slice(&[seed; 32]).unwrap()
     }
 
-    // @spec:AC-111
     #[test]
     fn challenge_digest_is_the_same_function_keyd_uses_to_check_it() {
         let challenge = [0x5cu8; CHALLENGE_LEN];

@@ -80,7 +80,6 @@ impl LogSink for Lines {
     }
 }
 
-// @spec:AC-083
 #[test]
 fn a_new_password_replaces_the_sealed_one() {
     let rig = rig();
@@ -124,7 +123,6 @@ fn a_new_password_replaces_the_sealed_one() {
     secrets.purge(uid).unwrap();
 }
 
-// @spec:AC-080
 #[test]
 fn a_changed_shadow_entry_discards_the_secret() {
     let rig = rig();
@@ -139,7 +137,6 @@ fn a_changed_shadow_entry_discards_the_secret() {
     assert!(secrets.release(uid, SHADOW).unwrap().is_none());
 }
 
-// @spec:AC-088
 #[test]
 fn the_password_and_shadow_entry_never_reach_files_errors_or_logs() {
     let rig = rig();
@@ -203,7 +200,6 @@ fn the_password_and_shadow_entry_never_reach_files_errors_or_logs() {
     assert!(!files_contain(&rig.config.store_dir, password.as_bytes()));
 }
 
-// @spec:AC-089
 #[test]
 fn after_purge_a_restored_backup_cannot_be_released() {
     let rig = rig();

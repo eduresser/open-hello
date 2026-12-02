@@ -40,13 +40,11 @@ fn repeats(last: &mut Option<String>, what: &str) -> bool {
 mod tests {
     use super::*;
 
-    // @spec:AC-076
     #[test]
     fn a_line_carries_the_elapsed_milliseconds_and_the_event() {
         assert_eq!(line(42, "clicked test"), "[     42 ms] clicked test");
     }
 
-    // @spec:AC-076
     #[test]
     fn consecutive_identical_lines_are_dropped_but_a_repeat_after_another_line_is_kept() {
         let mut last = None;

@@ -49,7 +49,6 @@ mod tests {
         CaptureUpdate { guidance: strings.guidance(verdict), filled, required: 6, frame }
     }
 
-    // @spec:AC-059
     #[test]
     fn a_gray_frame_becomes_an_rgb_buffer_with_the_same_size_and_levels() {
         let frame = Frame { width: 3, height: 2, pixels: vec![0, 10, 20, 30, 40, 255] };
@@ -60,14 +59,12 @@ mod tests {
         assert!(buffer.as_slice().iter().all(|pixel| pixel.r == pixel.g && pixel.g == pixel.b));
     }
 
-    // @spec:AC-059
     #[test]
     fn a_frame_whose_pixel_count_does_not_match_its_size_is_dropped() {
         assert!(to_buffer(&Frame { width: 4, height: 4, pixels: vec![0; 15] }).is_none());
         assert!(to_buffer(&Frame { width: 0, height: 0, pixels: Vec::new() }).is_none());
     }
 
-    // @spec:AC-059
     #[test]
     fn progress_is_filled_over_required_and_clamped() {
         assert_eq!(progress_fraction(0, 6), 0.0);
@@ -77,7 +74,6 @@ mod tests {
         assert_eq!(progress_fraction(2, 0), 0.0);
     }
 
-    // @spec:AC-059
     #[test]
     fn the_view_carries_the_sentence_the_n_of_6_text_and_the_accepted_state() {
         let strings = Strings::new(Language::English);

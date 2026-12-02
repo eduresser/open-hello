@@ -181,7 +181,6 @@ fn cli_enrolls_verifies_and_purges_through_the_real_dbus_interface() {
     assert_eq!(run(Command::Verify { uid }).0, Outcome::Rejected);
 }
 
-// @spec:AC-108
 #[test]
 fn cli_reports_a_cross_uid_verify_refusal_as_a_root_hint_not_a_raw_dbus_error() {
     let bus = PrivateBus::start();
@@ -199,7 +198,6 @@ fn cli_reports_a_cross_uid_verify_refusal_as_a_root_hint_not_a_raw_dbus_error() 
     }
 }
 
-// @spec:AC-109
 #[test]
 fn cli_reports_identify_as_needing_sudo_not_a_raw_dbus_error() {
     let bus = PrivateBus::start();

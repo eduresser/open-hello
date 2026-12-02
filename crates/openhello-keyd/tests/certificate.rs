@@ -77,7 +77,6 @@ fn verifies(point: &[u8], signature: &[u8]) -> bool {
     key.verify_prehash(&DIGEST, &signature).is_ok()
 }
 
-// @spec:AC-016
 #[test]
 fn provisioning_leaves_one_key_and_one_certificate_for_that_key_and_one_mapping_line() {
     let rig = rig();
@@ -187,7 +186,6 @@ fn a_certificate_of_another_key_with_the_same_subject_does_not_match_the_token_k
     assert_eq!(lines_of(&rig, 3003).len(), 2);
 }
 
-// @spec:AC-033
 // @covers:AC-027-subject-map
 #[test]
 fn purge_removes_the_certificate_and_only_its_own_mapping_line() {

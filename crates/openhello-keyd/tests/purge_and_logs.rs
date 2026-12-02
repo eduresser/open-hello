@@ -354,7 +354,6 @@ fn assert_no_leak(lines: &[String], name: &str, bytes: &[u8]) {
     }
 }
 
-// @spec:AC-033
 #[test]
 fn the_openhellod_purge_destroys_the_template_the_key_and_every_protector() {
     let rig = rig();
@@ -418,7 +417,6 @@ fn the_openhellod_purge_destroys_the_template_the_key_and_every_protector() {
         .is_err());
 }
 
-// @spec:AC-033
 #[test]
 fn an_unreachable_keyd_fails_the_purge_without_hiding_the_template_result() {
     let rig = rig();
@@ -444,7 +442,6 @@ fn an_unreachable_keyd_fails_the_purge_without_hiding_the_template_result() {
     assert!(protectors.purge(uid).is_ok());
 }
 
-// @spec:AC-035
 // @principle:P-010
 #[test]
 fn a_full_cycle_at_trace_verbosity_never_logs_a_pin_a_secret_a_ticket_or_a_recovery_code() {

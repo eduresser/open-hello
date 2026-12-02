@@ -56,7 +56,6 @@ pub fn with<R>(f: impl FnOnce(&mut Tracker<Shown>) -> R) -> R {
 mod tests {
     use super::*;
 
-    // @spec:AC-077
     #[test]
     fn the_first_screen_refreshes_the_target_when_the_pointer_is_inside() {
         let mut tracker = Tracker::new();
@@ -64,7 +63,6 @@ mod tests {
         assert_eq!(tracker.refresh("welcome", 1.0), Some((200.0, 100.0)));
     }
 
-    // @spec:AC-077
     #[test]
     fn nothing_is_sent_while_the_pointer_is_outside_the_window() {
         let mut tracker = Tracker::new();
@@ -76,7 +74,6 @@ mod tests {
         assert_eq!(tracker.refresh("manage", 1.0), Some((10.0, 10.0)));
     }
 
-    // @spec:AC-077
     #[test]
     fn physical_pixels_become_logical_pixels_with_the_scale_factor() {
         let mut tracker = Tracker::new();
@@ -84,7 +81,6 @@ mod tests {
         assert_eq!(tracker.refresh("welcome", 1.5), Some((200.0, 100.0)));
     }
 
-    // @spec:AC-077
     #[test]
     fn the_same_screen_does_not_send_again_but_a_change_does() {
         let mut tracker = Tracker::new();
@@ -95,7 +91,6 @@ mod tests {
         assert!(tracker.refresh(("capture", true, true), 1.0).is_some());
     }
 
-    // @spec:AC-077
     #[test]
     fn the_last_position_is_kept_after_the_pointer_leaves() {
         let mut tracker: Tracker<u8> = Tracker::new();

@@ -294,7 +294,6 @@ mod tests {
         Ok(vec![1.0, 0.0])
     }
 
-    // @spec:AC-001
     #[test]
     fn commit_succeeds_once_enough_spaced_frontal_samples_are_collected() {
         let mut s = session(false);
@@ -307,7 +306,6 @@ mod tests {
         assert_eq!(template.len(), 6);
     }
 
-    // @spec:AC-001
     #[test]
     fn commit_before_enough_samples_reports_progress() {
         let mut s = session(false);
@@ -316,7 +314,6 @@ mod tests {
         assert!(matches!(error, EnrollmentError::Incomplete { filled: 1, required: 6 }));
     }
 
-    // @spec:AC-048
     #[test]
     fn non_frontal_frames_are_discarded_without_embedding() {
         let mut s = session(false);
@@ -329,7 +326,6 @@ mod tests {
         assert_eq!(s.filled(), 1);
     }
 
-    // @spec:AC-049
     #[test]
     fn frames_closer_than_the_spacing_are_discarded_without_embedding() {
         let mut s = session(false);
@@ -387,7 +383,6 @@ mod tests {
         position_guidance(&textured_image(), detection, &binary_config())
     }
 
-    // @spec:AC-050
     #[test]
     fn the_ideal_crop_has_no_error_and_is_accepted() {
         let ideal = at(0.5, 0.5, 0.62);
@@ -396,7 +391,6 @@ mod tests {
         assert!(accepted(ideal));
     }
 
-    // @spec:AC-050
     #[test]
     fn a_face_smaller_than_the_tolerance_allows_is_too_far() {
         assert_eq!(guidance_for(face_box(24.0, 24.0, 16.0)), FrameOutcome::TooFar);
@@ -405,7 +399,6 @@ mod tests {
     }
 
 
-    // @spec:AC-051
     #[test]
     fn a_face_larger_than_the_tolerance_allows_is_too_close() {
         assert_eq!(guidance_for(face_box(4.0, 4.0, 56.0)), FrameOutcome::TooClose);
@@ -414,7 +407,6 @@ mod tests {
     }
 
 
-    // @spec:AC-052
     #[test]
     fn a_face_off_center_is_told_which_way_to_move() {
         assert_eq!(guidance_for(face_box(0.0, 16.0, 32.0)), FrameOutcome::MoveLeft);
@@ -424,7 +416,6 @@ mod tests {
         assert!(accepted(face_box(16.0, 16.0, 32.0)));
     }
 
-    // @spec:AC-052
     #[test]
     fn the_position_limit_is_the_distance_to_the_frame_center() {
         assert_eq!(verdict(&at(0.625, 0.5, 0.5)), None);
@@ -444,7 +435,6 @@ mod tests {
         face_box(cx - 17.5, cy - 17.5, 35.0)
     }
 
-    // @spec:AC-052
     #[test]
     fn the_position_tolerance_is_a_circle_in_units_of_the_frame_height() {
         let (image, config) = (wide_image(), EnrollmentConfig::default());
@@ -459,14 +449,12 @@ mod tests {
         assert!((horizontal - 6.0 / 64.0).abs() < 1e-6);
     }
 
-    // @spec:AC-052
     #[test]
     fn both_indicators_near_their_limits_at_once_are_accepted() {
         let detection = at(0.5 + 0.09 / 2f32.sqrt(), 0.5 + 0.09 / 2f32.sqrt(), 0.62 + 0.12);
         assert!(accepted(detection));
     }
 
-    // @spec:AC-052
     #[test]
     fn size_takes_priority_when_both_indicators_fail() {
         assert_eq!(guidance_for(at(0.8, 0.5, 0.2)), FrameOutcome::TooFar);
@@ -474,14 +462,12 @@ mod tests {
         assert_eq!(guidance_for(at(0.8, 0.5, 0.62)), FrameOutcome::MoveRight);
     }
 
-    // @spec:AC-052
     #[test]
     fn the_enrollment_defaults_are_the_chosen_ideal_and_tolerances() {
         let defaults = EnrollmentConfig::default();
         assert_eq!((defaults.ideal_face_height_ratio, defaults.size_tolerance, defaults.position_tolerance), (0.62, 0.13, 0.10));
     }
 
-    // @spec:AC-052
     #[test]
     fn a_face_in_a_corner_is_rejected_with_a_direction() {
         assert_eq!(guidance_for(at(0.2, 0.2, 0.62)), FrameOutcome::MoveLeft);
@@ -494,7 +480,6 @@ mod tests {
         GrayImage::new(64, 64, vec![level; 64 * 64]).unwrap()
     }
 
-    // @spec:AC-054
     #[test]
     fn a_face_in_the_dark_is_discarded_as_too_dark() {
         let outcome = session(false)
@@ -503,7 +488,6 @@ mod tests {
         assert_eq!(outcome, FrameOutcome::TooDark);
     }
 
-    // @spec:AC-055
     #[test]
     fn a_washed_out_face_is_discarded_as_too_bright() {
         let outcome = session(false)
@@ -512,7 +496,6 @@ mod tests {
         assert_eq!(outcome, FrameOutcome::TooBright);
     }
 
-    // @spec:AC-002
     #[test]
     fn blurred_frames_are_discarded_without_embedding() {
         let mut s = session(false);
@@ -523,7 +506,6 @@ mod tests {
         assert_eq!(s.filled(), 0);
     }
 
-    // @spec:AC-003
     #[test]
     fn occluded_frames_are_discarded_without_embedding() {
         let mut s = session(true);
@@ -534,7 +516,6 @@ mod tests {
         assert_eq!(s.filled(), 0);
     }
 
-    // @spec:AC-004
     #[test]
     fn the_capture_window_elapsing_fails_with_explicit_error_and_no_template() {
         let mut s = session(false);
@@ -548,7 +529,6 @@ mod tests {
         assert!(matches!(s.commit(), Err(EnrollmentError::Timeout { .. })));
     }
 
-    // @spec:AC-004
     #[test]
     fn late_frame_after_the_window_is_refused() {
         let mut s = session(false);
@@ -557,7 +537,6 @@ mod tests {
         assert!(matches!(result, Err(EnrollmentError::Timeout { .. })));
     }
 
-    // @spec:AC-004
     #[test]
     fn the_window_starts_at_the_first_frame_not_at_session_creation() {
         let mut s = session(false);

@@ -23,7 +23,6 @@ fn cli(fake: &FakeSudo, args: &[&str]) -> (i32, String, String) {
     )
 }
 
-// @spec:AC-119
 #[test]
 fn status_own_password_and_restore_round_trip_through_sudo_and_polkit() {
     let fake = FakeSudo::new(TUMBLEWEED_DEFAULTS, Visudo::Accepts, Reads::DropIns);
@@ -74,7 +73,6 @@ fn an_administrator_whose_sudo_already_took_their_own_password_gets_a_polkit_rul
     assert!(fake.entries().is_empty(), "no sudo drop-in is needed");
 }
 
-// @spec:AC-117
 #[test]
 fn own_password_refuses_an_account_with_only_a_narrow_sudo_grant_and_writes_nothing() {
     let fake = FakeSudo::with_commands("    env_reset, use_pty", Visudo::Accepts, Reads::DropIns, ONLY_APT_UPGRADE);
@@ -86,7 +84,6 @@ fn own_password_refuses_an_account_with_only_a_narrow_sudo_grant_and_writes_noth
     assert!(!fake.dir.path().join("etc/polkit-1").exists());
 }
 
-// @spec:AC-118
 #[test]
 fn own_password_refuses_an_account_with_no_sudo_rights_and_writes_nothing() {
     let fake = FakeSudo::with_commands(TUMBLEWEED_DEFAULTS, Visudo::Accepts, Reads::DropIns, "    (ALL) ALL");

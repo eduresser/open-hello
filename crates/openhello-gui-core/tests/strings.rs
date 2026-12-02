@@ -27,7 +27,6 @@ const FORBIDDEN: [&str; 16] = [
     "Move further away from the camera", "Make sure your face is centered in the frame",
 ];
 
-// @spec:AC-060
 #[test]
 fn every_verdict_has_an_english_sentence_that_is_not_the_raw_verdict() {
     for language in [Language::English] {
@@ -40,7 +39,6 @@ fn every_verdict_has_an_english_sentence_that_is_not_the_raw_verdict() {
     }
 }
 
-// @spec:AC-060
 #[test]
 fn every_verdict_uses_the_approved_sentence() {
     let english = Strings::new(Language::English);
@@ -49,7 +47,6 @@ fn every_verdict_uses_the_approved_sentence() {
     }
 }
 
-// @spec:AC-060
 #[test]
 fn no_text_contains_a_forbidden_windows_hello_phrase() {
     let strings = Strings::new(Language::English);
@@ -62,7 +59,6 @@ fn no_text_contains_a_forbidden_windows_hello_phrase() {
     }
 }
 
-// @spec:AC-060
 #[test]
 fn an_unknown_verdict_gets_a_neutral_sentence_and_never_the_raw_text() {
     for language in [Language::English] {
@@ -74,13 +70,11 @@ fn an_unknown_verdict_gets_a_neutral_sentence_and_never_the_raw_text() {
     }
 }
 
-// @spec:AC-060
 #[test]
 fn the_interface_language_is_always_english() {
     assert_eq!(Language::detect(), Language::English);
 }
 
-// @spec:AC-061
 #[test]
 fn every_failure_cause_has_a_title_an_explanation_and_a_try_again_label() {
     let causes = [
@@ -98,7 +92,6 @@ fn every_failure_cause_has_a_title_an_explanation_and_a_try_again_label() {
     }
 }
 
-// @spec:AC-074
 #[test]
 fn a_test_that_could_not_run_names_the_cause_in_plain_words() {
     let strings = Strings::new(Language::English);
@@ -111,8 +104,6 @@ fn a_test_that_could_not_run_names_the_cause_in_plain_words() {
     assert!(!message(ClientErrorKind::CameraBusy).contains("detail"));
 }
 
-// @spec:AC-072
-// @spec:AC-074
 #[test]
 fn recognized_and_not_recognized_have_short_sentences_and_the_final_screen_invites_a_test() {
     let strings = Strings::new(Language::English);
