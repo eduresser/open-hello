@@ -105,6 +105,8 @@ impl zbus::DBusError for ServiceError {
 }
 
 const ADMIN_IO_TIMEOUT: Duration = Duration::from_secs(5);
+// CheckAuthorization blocks while the person types a password into the polkit dialog.
+const ADMIN_AUTH_TIMEOUT: Duration = Duration::from_secs(300);
 
 enum AdminOutcome {
     Ok(String),
@@ -130,9 +132,9 @@ impl AdminClient {
         Self { path: path.into() }
     }
 
-    fn exchange(&self, op: u8, payload: &[u8]) -> Option<(u8, String)> {
+    fn exchange(&self, op: u8, payload: &[u8], reply_timeout: Duration) -> Option<(u8, String)> {
         let mut stream = UnixStream::connect(&self.path).ok()?;
-        let _ = stream.set_read_timeout(Some(ADMIN_IO_TIMEOUT));
+        let _ = stream.set_read_timeout(Some(reply_timeout));
         let _ = stream.set_write_timeout(Some(ADMIN_IO_TIMEOUT));
         let mut frame = vec![op];
         frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
@@ -147,7 +149,7 @@ impl AdminClient {
     }
 
     fn request(&self, op: u8, uid: u32) -> AdminOutcome {
-        let Some((status, message)) = self.exchange(op, &uid.to_be_bytes()) else {
+        let Some((status, message)) = self.exchange(op, &uid.to_be_bytes(), ADMIN_IO_TIMEOUT) else {
             return AdminOutcome::Unavailable;
         };
         match status {
@@ -165,7 +167,7 @@ impl AdminClient {
         payload.extend_from_slice(action_id.as_bytes());
         payload.push(bus_name.len() as u8);
         payload.extend_from_slice(bus_name.as_bytes());
-        let Some((status, message)) = self.exchange(admin_helper::OP_CHECK_AUTH, &payload) else {
+        let Some((status, message)) = self.exchange(admin_helper::OP_CHECK_AUTH, &payload, ADMIN_AUTH_TIMEOUT) else {
             return AuthOutcome::Unavailable;
         };
         match status {
@@ -819,6 +821,10 @@ mod tests {
     }
 
     fn fake_admin_server(status: u8, message: &'static [u8]) -> (tempfile::TempDir, PathBuf) {
+        fake_admin_server_after(Duration::ZERO, status, message)
+    }
+
+    fn fake_admin_server_after(delay: Duration, status: u8, message: &'static [u8]) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("admin.sock");
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -829,6 +835,7 @@ mod tests {
                     let len = usize::from(u16::from_be_bytes([header[1], header[2]]));
                     let mut payload = vec![0u8; len];
                     let _ = stream.read_exact(&mut payload);
+                    std::thread::sleep(delay);
                     let mut reply = vec![status];
                     reply.extend_from_slice(&(message.len() as u16).to_be_bytes());
                     reply.extend_from_slice(message);
@@ -845,6 +852,15 @@ mod tests {
         let (_dir, socket) = fake_admin_server(admin_helper::STATUS_AUTHORIZED, b"");
         let client = AdminProxiedPolkit::new(socket);
         let result = async_io::block_on(client.is_authorized("io.openhello.biometrics.purge", ":1.9"));
+        assert_eq!(result, Ok(true));
+    }
+
+    // @spec:AC-160
+    #[test]
+    fn a_password_typed_slower_than_the_admin_io_timeout_still_authorizes() {
+        let (_dir, socket) = fake_admin_server_after(ADMIN_IO_TIMEOUT + Duration::from_secs(1), admin_helper::STATUS_AUTHORIZED, b"");
+        let client = AdminProxiedPolkit::new(socket);
+        let result = async_io::block_on(client.is_authorized("io.openhello.biometrics.enroll-begin", ":1.9"));
         assert_eq!(result, Ok(true));
     }
 

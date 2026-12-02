@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use openhello_keyd::config::{AuthMode, BusKind, DaemonConfig};
 use openhello_keyd::dbus_service::{
-    Authorizer, RootOnlyAuthorizer, Service, BUS_NAME, OBJECT_PATH,
+    Authorizer, RootOnlyAuthorizer, Service, ServicePeerAuthorizer, BUS_NAME, OBJECT_PATH,
 };
 use openhello_keyd::polkit::{DbusPolkit, PolkitAuthorizer};
 use openhello_keyd::logging::{log, Level, Value};
@@ -66,6 +66,7 @@ fn run(config: DaemonConfig) -> Result<(), String> {
         );
     }
     protectors.keyd().backfill_auth_keys();
+    let service_uid = config.ticket.allowed_uid;
     let _ticket_socket =
         TicketSocket::bind(protectors.clone(), config.ticket).map_err(|e| e.to_string())?;
     let _unlock_socket =
@@ -76,6 +77,7 @@ fn run(config: DaemonConfig) -> Result<(), String> {
         AuthMode::Polkit => Arc::new(PolkitAuthorizer::new(Arc::new(DbusPolkit))),
         AuthMode::RootOnly => Arc::new(RootOnlyAuthorizer),
     };
+    let authorizer: Arc<dyn Authorizer> = Arc::new(ServicePeerAuthorizer::new(authorizer, service_uid));
     let service = Service::new(protectors, authorizer);
 
     unsafe {

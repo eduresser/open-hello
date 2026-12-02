@@ -60,6 +60,33 @@ impl Authorizer for RootOnlyAuthorizer {
     }
 }
 
+// openhellod runs as a dedicated account and has already enforced polkit and same-uid for its own
+// Purge before asking keyd to drop that uid's key; no other non-root caller gets this shortcut.
+pub struct ServicePeerAuthorizer {
+    inner: Arc<dyn Authorizer>,
+    service_uid: u32,
+}
+
+impl ServicePeerAuthorizer {
+    pub fn new(inner: Arc<dyn Authorizer>, service_uid: u32) -> Self {
+        Self { inner, service_uid }
+    }
+}
+
+impl Authorizer for ServicePeerAuthorizer {
+    fn authorize<'a>(
+        &'a self,
+        action: Action,
+        caller: &'a Caller,
+        target_uid: u32,
+    ) -> AuthFuture<'a> {
+        if action == Action::Purge && self.service_uid != 0 && caller.uid == self.service_uid {
+            return Box::pin(async { Ok(()) });
+        }
+        self.inner.authorize(action, caller, target_uid)
+    }
+}
+
 pub struct Service {
     protectors: Arc<Protectors>,
     authorizer: Arc<dyn Authorizer>,
@@ -232,5 +259,40 @@ impl Service {
                 KeydError::InvalidUid(_) => fdo::Error::InvalidArgs(error.to_string()),
                 _ => fdo::Error::Failed(error.to_string()),
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct Recording(Mutex<Vec<(Action, u32)>>);
+
+    impl Authorizer for Recording {
+        fn authorize<'a>(&'a self, action: Action, caller: &'a Caller, _: u32) -> AuthFuture<'a> {
+            self.0.lock().unwrap().push((action, caller.uid));
+            Box::pin(async { Err("inner refused".to_string()) })
+        }
+    }
+
+    fn caller(uid: u32) -> Caller {
+        Caller { bus_name: ":1.7".into(), uid }
+    }
+
+    #[test]
+    // @spec:AC-124
+    fn only_openhellods_service_account_may_purge_another_uids_key_without_polkit() {
+        let inner = Arc::new(Recording(Mutex::new(vec![])));
+        let authorizer = ServicePeerAuthorizer::new(inner.clone(), 971);
+        assert!(async_io::block_on(authorizer.authorize(Action::Purge, &caller(971), 1000)).is_ok());
+        assert!(inner.0.lock().unwrap().is_empty());
+
+        assert!(async_io::block_on(authorizer.authorize(Action::Provision, &caller(971), 1000)).is_err());
+        assert!(async_io::block_on(authorizer.authorize(Action::Purge, &caller(1001), 1000)).is_err());
+        assert_eq!(*inner.0.lock().unwrap(), vec![(Action::Provision, 971), (Action::Purge, 1001)]);
+
+        let unset = ServicePeerAuthorizer::new(inner.clone(), 0);
+        assert!(async_io::block_on(unset.authorize(Action::Purge, &caller(0), 1000)).is_err());
     }
 }

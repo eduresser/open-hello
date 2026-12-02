@@ -655,6 +655,7 @@ unsafe fn with_probes<T>(pamh: *mut c_void, use_probes: impl FnOnce(&session::Pr
         session: &session::process_session,
         user: &session::process_user,
         sessions: &session::process_sessions,
+        display_manager: &session::process_display_manager,
     };
     use_probes(&probes)
 }

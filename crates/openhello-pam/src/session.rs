@@ -20,6 +20,7 @@ pub struct Probes<'a> {
     pub session: &'a dyn Fn(&str) -> Option<String>,
     pub user: &'a dyn Fn(&str) -> Option<String>,
     pub sessions: &'a dyn Fn() -> Vec<String>,
+    pub display_manager: &'a dyn Fn() -> Option<String>,
 }
 
 // AC-100: environment variables and PAM_TTY are caller-supplied on a setuid host and prove
@@ -67,15 +68,27 @@ pub fn is_login_manager_helper(probes: &Probes) -> bool {
 }
 
 fn local_greeter_signal(probes: &Probes) -> bool {
-    (probes.cgroup)().is_some_and(|cgroup| is_display_manager_cgroup(&cgroup))
+    (probes.cgroup)().is_some_and(|cgroup| is_display_manager_cgroup(&cgroup, (probes.display_manager)().as_deref()))
         && local_greeter_present(probes)
 }
 
-fn is_display_manager_cgroup(cgroup: &str) -> bool {
+// display-manager.service is usually an alias (Fedora, Debian, Arch); cgroups carry the real unit name.
+fn is_display_manager_cgroup(cgroup: &str, alias_target: Option<&str>) -> bool {
     cgroup
         .lines()
         .flat_map(|line| line.split('/'))
-        .any(|part| part == DISPLAY_MANAGER_UNIT)
+        .any(|part| part == DISPLAY_MANAGER_UNIT || Some(part) == alias_target)
+}
+
+pub fn process_display_manager() -> Option<String> {
+    ["/etc/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system"]
+        .iter()
+        .find_map(|dir| std::fs::read_link(Path::new(dir).join(DISPLAY_MANAGER_UNIT)).ok())
+        .and_then(|target| target.file_name()?.to_str().map(str::to_string))
+        .filter(|unit| {
+            unit.ends_with(".service")
+                && unit.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'@'))
+        })
 }
 
 fn in_user_tree(cgroup: &str) -> bool {
@@ -293,6 +306,7 @@ pub fn process_user(uid: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[derive(Clone, Copy)]
     struct Case<'a> {
         env: &'a [(&'a str, &'a str)],
         cgroup: Option<&'a str>,
@@ -301,6 +315,7 @@ mod tests {
         sessions: &'a [&'a str],
         rhost: bool,
         tty: bool,
+        display_manager: Option<&'a str>,
     }
 
     const SESSION_CGROUP: &str = "0::/user.slice/user-1000.slice/session-7.scope\n";
@@ -322,8 +337,10 @@ mod tests {
             case.user.map(str::to_string)
         };
         let sessions = || case.sessions.iter().map(|s| s.to_string()).collect();
+        let display_manager = || case.display_manager.map(str::to_string);
         locate(&Probes {
             sessions: &sessions,
+            display_manager: &display_manager,
             rhost: case.rhost,
             tty: case.tty,
             env: &env,
@@ -341,6 +358,7 @@ mod tests {
         sessions: &[],
         rhost: false,
         tty: false,
+        display_manager: None,
     };
 
     // @covers:AC-028-pam-local-session
@@ -612,13 +630,35 @@ mod tests {
         assert!(!helper_of(no_greeter));
     }
 
+    // @spec:AC-102
+    #[test]
+    fn a_login_manager_behind_the_display_manager_alias_is_recognised_by_its_real_unit() {
+        let greeters: &[&str] = &["CLASS=greeter\nREMOTE=0\n"];
+        let plasmalogin = Case {
+            cgroup: Some("0::/system.slice/plasmalogin.service\n"),
+            sessions: greeters,
+            display_manager: Some("plasmalogin.service"),
+            ..NOTHING
+        };
+        assert!(helper_of(plasmalogin));
+        assert_eq!(run(plasmalogin), Locality::Local);
+        let other_dm_enabled = Case { display_manager: Some("sddm.service"), ..plasmalogin };
+        assert!(!helper_of(other_dm_enabled));
+        let no_alias = Case { display_manager: None, ..plasmalogin };
+        assert!(!helper_of(no_alias));
+        let no_greeter = Case { sessions: &[], ..plasmalogin };
+        assert!(!helper_of(no_greeter));
+    }
+
     fn helper_of(case: Case) -> bool {
         let env = |_: &str| None;
         let cgroup = || case.cgroup.map(str::to_string);
         let session = |_: &str| None;
         let user = |_: &str| None;
         let sessions = || case.sessions.iter().map(|s| s.to_string()).collect();
+        let display_manager = || case.display_manager.map(str::to_string);
         is_login_manager_helper(&Probes {
+            display_manager: &display_manager,
             rhost: false,
             tty: false,
             env: &env,
@@ -702,8 +742,10 @@ mod tests {
         let session = |_: &str| None;
         let user = |_: &str| None;
         let sessions = || sessions.iter().map(|s| s.to_string()).collect();
+        let display_manager = || None;
         remote_session_open(
             &Probes {
+                display_manager: &display_manager,
                 rhost: false,
                 tty: false,
                 env: &env,
