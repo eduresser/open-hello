@@ -50,15 +50,16 @@ mkdir -p "$REPO/dist/cache"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/models" "$STAGE/onnxruntime"
 
-for file in openhellod openhello-keyd openhello-cli openhello-gui openhello-calibrate \
+for file in openhellod openhello-admin openhello-keyd openhello-cli openhello-gui openhello-calibrate \
   libpam_openhello.so libopenhello_pkcs11.so libsensor_adapter_ir.so libengine_adapter_face.so libstorage_adapter_templates.so; do
   cp "$T/$file" "$STAGE/$file"
 done
 strip --strip-unneeded "$STAGE"/*.so "$STAGE"/openhello*
 
-for unit in openhellod.service openhello-keyd.service; do
+for unit in openhellod.service openhello-keyd.service openhello-admin.service; do
   sed "s|@LIBEXECDIR@|/usr/libexec/openhello|g" "$REPO/packaging/$unit" > "$STAGE/$unit"
 done
+cp "$REPO/packaging/openhello-admin.socket" "$STAGE/openhello-admin.socket"
 
 fetch_verified "$ORT_SHA256" "$REPO/dist/cache/ort.nupkg" "$DEPS_MIRROR/$ORT_FILE" "$ORT_URL"
 unzip -qjo "$REPO/dist/cache/ort.nupkg" 'runtimes/linux-x64/native/*.so' -d "$STAGE/onnxruntime"

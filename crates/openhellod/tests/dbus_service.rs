@@ -129,11 +129,24 @@ fn serve_core(bus: &PrivateBus, authorizer: Arc<dyn Authorizer>, core: Biometric
     serve_service(bus, Service::new(core, authorizer));
 }
 
-fn serve_with_sudo(bus: &PrivateBus, authorizer: Arc<dyn Authorizer>, fake: &FakeSudo) {
+fn bind_admin_helper(
+    sudo: openhellod::sudo_policy::SudoPolicyStore,
+    rules: openhellod::polkit_admin::PolkitAdminStore,
+    dir: &std::path::Path,
+) -> (openhellod::admin_helper::AdminHelperSocket, std::path::PathBuf) {
+    let socket = dir.join("admin.sock");
+    let config = openhellod::admin_helper::AdminHelperConfig { path: socket.clone(), allowed_uid: my_uid(), expected_exe: None };
+    let helper = openhellod::admin_helper::AdminHelperSocket::bind(Arc::new(sudo), Arc::new(rules), config).unwrap();
+    (helper, socket)
+}
+
+fn serve_with_sudo(bus: &PrivateBus, authorizer: Arc<dyn Authorizer>, fake: &FakeSudo) -> openhellod::admin_helper::AdminHelperSocket {
     let engine = Engine { begins: Arc::default(), candidates: Vec::new() };
     let core = Biometrics::new(Box::new(Sensor), Box::new(engine), Box::new(Storage::default()), DEFAULT_TARGET_FAR);
     let rules = openhellod::polkit_admin::PolkitAdminStore::new(fake.dir.path().join("etc/polkit-1/rules.d"));
-    serve_service(bus, Service::new(core, authorizer).with_sudo_policy(fake.store()).with_polkit_admin(rules));
+    let (helper, socket) = bind_admin_helper(fake.store(), rules, fake.dir.path());
+    serve_service(bus, Service::new(core, authorizer).with_admin_socket(socket));
+    helper
 }
 
 fn serve_service(bus: &PrivateBus, service: Service) {
@@ -922,7 +935,7 @@ fn the_caller_reads_whose_password_sudo_asks_only_for_its_own_uid() {
     let bus = PrivateBus::start();
     let fake = FakeSudo::new(TUMBLEWEED_DEFAULTS, Visudo::Accepts, Reads::DropIns);
     let polkit = Arc::new(ScriptedPolkit { authorized: true, asked: Default::default() });
-    serve_with_sudo(&bus, Arc::new(PolkitAuthorizer::new(polkit.clone())), &fake);
+    let _admin = serve_with_sudo(&bus, Arc::new(PolkitAuthorizer::new(polkit.clone())), &fake);
     let conn = client(&bus);
     let policy: String = proxy(&conn).call("GetSudoPolicy", &(my_uid(),)).unwrap();
     assert_eq!(policy, "root-password");
@@ -936,7 +949,7 @@ fn switching_sudo_to_the_own_password_needs_polkit_and_purge_restores_it() {
     let bus = PrivateBus::start();
     let fake = FakeSudo::new(TUMBLEWEED_DEFAULTS, Visudo::Accepts, Reads::DropIns);
     let polkit = Arc::new(ScriptedPolkit { authorized: true, asked: Default::default() });
-    serve_with_sudo(&bus, Arc::new(PolkitAuthorizer::new(polkit.clone())), &fake);
+    let _admin = serve_with_sudo(&bus, Arc::new(PolkitAuthorizer::new(polkit.clone())), &fake);
     let conn = client(&bus);
     let policy: String = proxy(&conn).call("UseOwnPasswordForSudo", &(my_uid(),)).unwrap();
     assert_eq!(policy, "own-password");
@@ -958,7 +971,7 @@ fn switching_back_needs_its_own_polkit_action_and_removes_both_rules() {
     let bus = PrivateBus::start();
     let fake = FakeSudo::new(TUMBLEWEED_DEFAULTS, Visudo::Accepts, Reads::DropIns);
     let polkit = Arc::new(ScriptedPolkit { authorized: true, asked: Default::default() });
-    serve_with_sudo(&bus, Arc::new(PolkitAuthorizer::new(polkit.clone())), &fake);
+    let _admin = serve_with_sudo(&bus, Arc::new(PolkitAuthorizer::new(polkit.clone())), &fake);
     let conn = client(&bus);
     proxy(&conn).call::<_, _, String>("UseOwnPasswordForSudo", &(my_uid(),)).unwrap();
     let policy: String = proxy(&conn).call("RestoreRootPasswordForSudo", &(my_uid(),)).unwrap();
@@ -977,7 +990,7 @@ fn a_polkit_refusal_keeps_the_switch_in_place() {
     let fake = FakeSudo::new(TUMBLEWEED_DEFAULTS, Visudo::Accepts, Reads::DropIns);
     fake.store().use_own_password(my_uid()).unwrap();
     let polkit = Arc::new(ScriptedPolkit { authorized: false, asked: Default::default() });
-    serve_with_sudo(&bus, Arc::new(PolkitAuthorizer::new(polkit)), &fake);
+    let _admin = serve_with_sudo(&bus, Arc::new(PolkitAuthorizer::new(polkit)), &fake);
     let conn = client(&bus);
     let error = proxy(&conn).call::<_, _, String>("RestoreRootPasswordForSudo", &(my_uid(),)).unwrap_err();
     assert!(error.to_string().contains("AuthFailed"), "{error}");
@@ -990,7 +1003,7 @@ fn a_polkit_refusal_leaves_sudo_untouched() {
     let bus = PrivateBus::start();
     let fake = FakeSudo::new(TUMBLEWEED_DEFAULTS, Visudo::Accepts, Reads::DropIns);
     let polkit = Arc::new(ScriptedPolkit { authorized: false, asked: Default::default() });
-    serve_with_sudo(&bus, Arc::new(PolkitAuthorizer::new(polkit)), &fake);
+    let _admin = serve_with_sudo(&bus, Arc::new(PolkitAuthorizer::new(polkit)), &fake);
     let conn = client(&bus);
     let error = proxy(&conn).call::<_, _, String>("UseOwnPasswordForSudo", &(my_uid(),)).unwrap_err();
     assert!(error.to_string().contains("AuthFailed"), "{error}");
@@ -1001,7 +1014,7 @@ fn a_polkit_refusal_leaves_sudo_untouched() {
 fn a_failed_switch_returns_a_short_message_without_paths_or_tool_output() {
     let bus = PrivateBus::start();
     let fake = FakeSudo::new(TUMBLEWEED_DEFAULTS, Visudo::Rejects, Reads::DropIns);
-    serve_with_sudo(&bus, Arc::new(AllowAll), &fake);
+    let _admin = serve_with_sudo(&bus, Arc::new(AllowAll), &fake);
     let conn = client(&bus);
     let error = proxy(&conn).call::<_, _, String>("UseOwnPasswordForSudo", &(my_uid(),)).unwrap_err().to_string();
     assert!(error.contains("sudo could not be changed"), "{error}");
@@ -1025,7 +1038,8 @@ fn a_polkit_write_failure_rolls_back_the_sudoers_drop_in() {
     std::fs::create_dir_all(blocked_rules.parent().unwrap()).unwrap();
     std::fs::write(&blocked_rules, b"not a directory").unwrap();
     let rules = openhellod::polkit_admin::PolkitAdminStore::new(&blocked_rules);
-    serve_service(&bus, Service::new(core, Arc::new(AllowAll)).with_sudo_policy(fake.store()).with_polkit_admin(rules));
+    let (_admin, socket) = bind_admin_helper(fake.store(), rules, fake.dir.path());
+    serve_service(&bus, Service::new(core, Arc::new(AllowAll)).with_admin_socket(socket));
     let conn = client(&bus);
     let error = proxy(&conn).call::<_, _, String>("UseOwnPasswordForSudo", &(my_uid(),)).unwrap_err();
     assert!(error.to_string().contains("sudo could not be changed"), "{error}");
@@ -1064,7 +1078,8 @@ fn purge_restores_the_sudo_policy_even_when_the_backend_purge_fails() {
     rules.use_own_identity(my_uid(), false).unwrap();
     let engine = Engine { begins: Arc::default(), candidates: Vec::new() };
     let core = Biometrics::new(Box::new(Sensor), Box::new(engine), Box::new(FailingPurgeStorage::default()), DEFAULT_TARGET_FAR);
-    serve_service(&bus, Service::new(core, Arc::new(AllowAll)).with_sudo_policy(fake.store()).with_polkit_admin(rules));
+    let (_admin, socket) = bind_admin_helper(fake.store(), rules, fake.dir.path());
+    serve_service(&bus, Service::new(core, Arc::new(AllowAll)).with_admin_socket(socket));
     let conn = client(&bus);
     assert!(proxy(&conn).call::<_, _, bool>("Purge", &(my_uid(),)).is_err());
     assert!(!fake.drop_in(my_uid()).exists(), "the sudoers drop-in must be restored even when the backend purge fails");

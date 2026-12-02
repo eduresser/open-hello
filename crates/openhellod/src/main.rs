@@ -29,7 +29,6 @@ fn run(config: Config) -> Result<(), String> {
         AuthMode::RootOnly => Arc::new(RootOnlyAuthorizer),
     };
     let service = Service::new(core, authorizer);
-    service.prune_stale_grants();
 
     async_io::block_on(async {
         let builder = match config.bus {

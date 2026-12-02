@@ -1,10 +1,13 @@
 [Unit]
 Description=open-hello biometric daemon
-After=dbus.service tpm2.target
+After=dbus.service tpm2.target openhello-admin.socket
+Wants=openhello-admin.socket
 ConditionPathExists=/etc/openhello/engine.json
 
 [Service]
 Type=simple
+User=openhello
+SupplementaryGroups=video tss
 EnvironmentFile=/etc/openhello/openhello.env
 ExecStart=@LIBEXECDIR@/openhellod \
   --sensor-lib /usr/lib/openhello/libsensor_adapter_ir.so \
@@ -17,15 +20,13 @@ Restart=on-failure
 StateDirectory=openhello
 StateDirectoryMode=0700
 
-# sudo -n -l runs as a child and needs setuid/setgroups, so @privileged and CAP_SET[UG]ID stay.
-CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID
+CapabilityBoundingSet=
 NoNewPrivileges=yes
 PrivateTmp=yes
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX
 IPAddressDeny=any
 ProtectSystem=strict
-ReadWritePaths=-/etc/sudoers.d -/etc/polkit-1
 ProtectHome=yes
 ProtectKernelModules=yes
 ProtectKernelTunables=yes
@@ -42,7 +43,7 @@ RestrictSUIDSGID=yes
 RestrictNamespaces=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
-SystemCallFilter=~@mount @debug @cpu-emulation @obsolete @raw-io @reboot @swap @module @clock
+SystemCallFilter=~@privileged @mount @debug @cpu-emulation @obsolete @raw-io @reboot @swap @module @clock
 SystemCallErrorNumber=EPERM
 
 [Install]

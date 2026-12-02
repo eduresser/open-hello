@@ -1,4 +1,7 @@
 use std::future::Future;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::collections::HashMap;
@@ -12,11 +15,10 @@ use zbus::message::Message;
 use zbus::names::ErrorName;
 use zbus::{fdo, interface, Connection};
 
+use crate::admin_helper;
 use crate::backends::DaemonError;
 use crate::core::Biometrics;
 use crate::logging::{Level, Logger, Value};
-use crate::polkit_admin::PolkitAdminStore;
-use crate::sudo_policy::{SudoPolicy, SudoPolicyStore};
 
 pub const BUS_NAME: &str = "io.openhello.Biometrics1";
 pub const OBJECT_PATH: &str = "/io/openhello/Biometrics1";
@@ -101,7 +103,53 @@ impl zbus::DBusError for ServiceError {
     }
 }
 
-const SWITCHED_POLICY: &str = "switched";
+const ADMIN_IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+enum AdminOutcome {
+    Ok(String),
+    NotAdmin(String),
+    Failed(String),
+    Unavailable,
+}
+
+struct AdminClient {
+    path: PathBuf,
+}
+
+impl AdminClient {
+    fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    fn request(&self, op: u8, uid: u32) -> AdminOutcome {
+        let Ok(mut stream) = UnixStream::connect(&self.path) else {
+            return AdminOutcome::Unavailable;
+        };
+        let _ = stream.set_read_timeout(Some(ADMIN_IO_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(ADMIN_IO_TIMEOUT));
+        let mut frame = vec![op, 0, 4];
+        frame.extend_from_slice(&uid.to_be_bytes());
+        if stream.write_all(&frame).is_err() {
+            return AdminOutcome::Unavailable;
+        }
+        let mut header = [0u8; 3];
+        if stream.read_exact(&mut header).is_err() {
+            return AdminOutcome::Unavailable;
+        }
+        let len = usize::from(u16::from_be_bytes([header[1], header[2]]));
+        let mut message = vec![0u8; len];
+        if stream.read_exact(&mut message).is_err() {
+            return AdminOutcome::Unavailable;
+        }
+        let message = String::from_utf8_lossy(&message).into_owned();
+        match header[0] {
+            admin_helper::STATUS_OK => AdminOutcome::Ok(message),
+            admin_helper::STATUS_NOT_ADMIN => AdminOutcome::NotAdmin(message),
+            admin_helper::STATUS_FAILED => AdminOutcome::Failed(message),
+            _ => AdminOutcome::Unavailable,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -161,8 +209,7 @@ pub struct Service {
     authorizer: Arc<dyn Authorizer>,
     logger: Logger,
     enrollment_owners: Arc<Mutex<HashMap<String, zbus::Task<()>>>>,
-    sudo: Arc<SudoPolicyStore>,
-    polkit_admin: Arc<PolkitAdminStore>,
+    admin: Arc<AdminClient>,
     sign_in_decisions: Arc<Mutex<HashMap<ProcessKey, Decision>>>,
     sign_in_cooldown: Duration,
 }
@@ -216,8 +263,7 @@ impl Service {
             authorizer,
             logger,
             enrollment_owners: Arc::default(),
-            sudo: Arc::new(SudoPolicyStore::system()),
-            polkit_admin: Arc::new(PolkitAdminStore::system()),
+            admin: Arc::new(AdminClient::new(admin_helper::DEFAULT_SOCKET)),
             sign_in_decisions: Arc::default(),
             sign_in_cooldown: SIGN_IN_COOLDOWN,
         }
@@ -260,39 +306,24 @@ impl Service {
         self.with_core(move |core| core.verify_cancellable(uid, challenge, &|| gone.load(Ordering::SeqCst))).await
     }
 
-    pub fn prune_stale_grants(&self) {
-        for uid in self.sudo.prune_stale() {
-            self.logger.log(Level::Info, "sudo-policy-pruned", &[("uid", Value::Uid(uid))]);
-        }
-        for uid in self.polkit_admin.prune_stale() {
-            self.logger.log(Level::Info, "polkit-admin-pruned", &[("uid", Value::Uid(uid))]);
-        }
-    }
-
-    pub fn with_polkit_admin(mut self, store: PolkitAdminStore) -> Self {
-        self.polkit_admin = Arc::new(store);
-        self
-    }
-
-    pub fn with_sudo_policy(mut self, store: SudoPolicyStore) -> Self {
-        self.sudo = Arc::new(store);
+    pub fn with_admin_socket(mut self, path: impl Into<PathBuf>) -> Self {
+        self.admin = Arc::new(AdminClient::new(path));
         self
     }
 
     async fn restore_sudo_policy(&self, uid: u32) {
-        let (store, admin) = (self.sudo.clone(), self.polkit_admin.clone());
-        let (sudo, polkit) = blocking::unblock(move || (store.restore(uid), admin.restore(uid))).await;
-        match (sudo, polkit) {
-            (Ok(sudo_removed), Ok(polkit_removed)) => {
-                if sudo_removed || polkit_removed {
-                    self.logger.log(Level::Info, "sudo-policy-restored", &[("uid", Value::Uid(uid))]);
-                }
+        let admin = self.admin.clone();
+        match blocking::unblock(move || admin.request(admin_helper::OP_RESTORE, uid)).await {
+            AdminOutcome::Ok(_) => {
+                self.logger.log(Level::Info, "sudo-policy-restored", &[("uid", Value::Uid(uid))]);
             }
-            (sudo, polkit) => {
-                for reason in [sudo.err(), polkit.err()].into_iter().flatten() {
-                    self.logger.log(Level::Warn, "sudo-policy-restore-failed", &[("uid", Value::Uid(uid)), ("reason", Value::Reason(reason))]);
-                }
+            AdminOutcome::Failed(reason) => {
+                self.logger.log(Level::Warn, "sudo-policy-restore-failed", &[("uid", Value::Uid(uid)), ("reason", Value::Reason(reason))]);
             }
+            AdminOutcome::Unavailable => {
+                self.logger.log(Level::Warn, "sudo-policy-restore-failed", &[("uid", Value::Uid(uid)), ("reason", Value::Reason("admin helper unavailable".into()))]);
+            }
+            AdminOutcome::NotAdmin(_) => {}
         }
     }
 
@@ -604,13 +635,11 @@ impl Service {
         #[zbus(header)] header: Header<'_>,
     ) -> Result<String, ServiceError> {
         self.authorize_own_uid(conn, &header, uid).await?;
-        let store = self.sudo.clone();
-        Ok(blocking::unblock(move || match store.detect(uid) {
-            SudoPolicy::OwnPassword if store.is_switched(uid) => SWITCHED_POLICY,
-            policy => policy.as_str(),
+        let admin = self.admin.clone();
+        Ok(match blocking::unblock(move || admin.request(admin_helper::OP_STATUS, uid)).await {
+            AdminOutcome::Ok(policy) => policy,
+            _ => "unavailable".to_string(),
         })
-        .await
-        .into())
     }
 
     async fn restore_root_password_for_sudo(
@@ -620,19 +649,18 @@ impl Service {
         #[zbus(header)] header: Header<'_>,
     ) -> Result<String, ServiceError> {
         self.authorize(conn, &header, Action::SudoRootPassword, uid).await?;
-        let (store, admin) = (self.sudo.clone(), self.polkit_admin.clone());
-        let restored = blocking::unblock(move || {
-            store.restore(uid)?;
-            admin.restore(uid)?;
-            Ok::<_, String>(store.detect(uid))
-        });
-        match restored.await {
-            Ok(policy) => {
-                self.logger.log(Level::Info, "sudo-policy-restored", &[("uid", Value::Uid(uid)), ("policy", Value::Label(policy.as_str()))]);
-                Ok(policy.as_str().into())
+        let admin = self.admin.clone();
+        match blocking::unblock(move || admin.request(admin_helper::OP_RESTORE, uid)).await {
+            AdminOutcome::Ok(policy) => {
+                self.logger.log(Level::Info, "sudo-policy-restored", &[("uid", Value::Uid(uid)), ("policy", Value::Reason(policy.clone()))]);
+                Ok(policy)
             }
-            Err(reason) => {
+            AdminOutcome::Failed(reason) | AdminOutcome::NotAdmin(reason) => {
                 self.logger.log(Level::Error, "sudo-policy-restore-failed", &[("uid", Value::Uid(uid)), ("reason", Value::Reason(reason))]);
+                Err(fdo::Error::Failed("sudo could not be changed; check the service logs".into()).into())
+            }
+            AdminOutcome::Unavailable => {
+                self.logger.log(Level::Error, "sudo-policy-restore-failed", &[("uid", Value::Uid(uid)), ("reason", Value::Reason("admin helper unavailable".into()))]);
                 Err(fdo::Error::Failed("sudo could not be changed; check the service logs".into()).into())
             }
         }
@@ -645,34 +673,22 @@ impl Service {
         #[zbus(header)] header: Header<'_>,
     ) -> Result<String, ServiceError> {
         self.authorize(conn, &header, Action::SudoOwnPassword, uid).await?;
-        let (store, admin) = (self.sudo.clone(), self.polkit_admin.clone());
-        let is_admin = blocking::unblock({
-            let store = store.clone();
-            move || store.is_full_administrator(uid)
-        })
-        .await;
-        if !is_admin {
-            self.logger.log(Level::Warn, "sudo-policy-not-administrator", &[("uid", Value::Uid(uid))]);
-            return Err(fdo::Error::AuthFailed("this account is not an administrator".into()).into());
-        }
-        let switched = blocking::unblock(move || {
-            let before = store.detect(uid);
-            let policy = store.use_own_password(uid)?;
-            if let Err(reason) = admin.use_own_identity(uid, before != SudoPolicy::OwnPassword) {
-                if before == SudoPolicy::RootPassword {
-                    let _ = store.restore(uid);
-                }
-                return Err(reason);
+        let admin = self.admin.clone();
+        match blocking::unblock(move || admin.request(admin_helper::OP_USE_OWN, uid)).await {
+            AdminOutcome::Ok(policy) => {
+                self.logger.log(Level::Info, "sudo-policy-changed", &[("uid", Value::Uid(uid)), ("policy", Value::Reason(policy.clone()))]);
+                Ok(policy)
             }
-            Ok::<_, String>(policy)
-        });
-        match switched.await {
-            Ok(policy) => {
-                self.logger.log(Level::Info, "sudo-policy-changed", &[("uid", Value::Uid(uid)), ("policy", Value::Label(policy.as_str()))]);
-                Ok(policy.as_str().into())
+            AdminOutcome::NotAdmin(_) => {
+                self.logger.log(Level::Warn, "sudo-policy-not-administrator", &[("uid", Value::Uid(uid))]);
+                Err(fdo::Error::AuthFailed("this account is not an administrator".into()).into())
             }
-            Err(reason) => {
+            AdminOutcome::Failed(reason) => {
                 self.logger.log(Level::Error, "sudo-policy-change-failed", &[("uid", Value::Uid(uid)), ("reason", Value::Reason(reason))]);
+                Err(fdo::Error::Failed("sudo could not be changed; check the service logs".into()).into())
+            }
+            AdminOutcome::Unavailable => {
+                self.logger.log(Level::Error, "sudo-policy-change-failed", &[("uid", Value::Uid(uid)), ("reason", Value::Reason("admin helper unavailable".into()))]);
                 Err(fdo::Error::Failed("sudo could not be changed; check the service logs".into()).into())
             }
         }
@@ -690,5 +706,60 @@ impl Service {
     ) -> Result<bool, ServiceError> {
         self.authorize_own_uid(conn, &header, uid).await?;
         self.with_core(move |core| core.face_enrolled(uid)).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::admin_helper::{AdminHelperConfig, AdminHelperSocket};
+    use crate::polkit_admin::PolkitAdminStore;
+    use crate::sudo_policy::SudoPolicyStore;
+
+    use super::*;
+
+    fn my_uid() -> u32 {
+        unsafe { libc::getuid() }
+    }
+
+    // AdminHelperSocket's Drop reconnects to its socket path to wake its accept-loop thread, so the
+    // TempDir (which would delete that path) must be declared, and so dropped, after the socket.
+    fn helper(allowed_uid: u32) -> (tempfile::TempDir, AdminHelperSocket, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("admin.sock");
+        let sudo = Arc::new(SudoPolicyStore::new(dir.path().join("sudoers.d"), "/nonexistent/sudo", "/nonexistent/visudo"));
+        let admin = Arc::new(PolkitAdminStore::new(dir.path().join("rules.d")));
+        let config = AdminHelperConfig { path: socket.clone(), allowed_uid, expected_exe: None };
+        let helper = AdminHelperSocket::bind(sudo, admin, config).unwrap();
+        (dir, helper, socket)
+    }
+
+    #[test]
+    fn the_client_reports_unavailable_when_nothing_listens() {
+        let client = AdminClient::new("/nonexistent/openhello-admin-test.sock");
+        assert!(matches!(client.request(admin_helper::OP_STATUS, 1000), AdminOutcome::Unavailable));
+    }
+
+    #[test]
+    fn status_and_a_non_administrator_use_own_round_trip_through_the_real_helper_socket() {
+        let (_dir, _helper, socket) = helper(my_uid());
+        let client = AdminClient::new(socket);
+        match client.request(admin_helper::OP_STATUS, my_uid()) {
+            AdminOutcome::Ok(policy) => assert_eq!(policy, "unavailable"),
+            _ => panic!("expected the helper to report an unavailable sudo policy"),
+        }
+        match client.request(admin_helper::OP_USE_OWN, my_uid()) {
+            AdminOutcome::NotAdmin(reason) => assert_eq!(reason, "this account is not an administrator"),
+            _ => panic!("expected the helper to refuse a non-administrator"),
+        }
+    }
+
+    // @spec:AC-125
+    #[test]
+    fn a_peer_whose_uid_the_helper_does_not_expect_gets_nothing_back() {
+        let (_dir, _helper, socket) = helper(my_uid() + 1);
+        let client = AdminClient::new(socket);
+        assert!(matches!(client.request(admin_helper::OP_STATUS, my_uid()), AdminOutcome::Unavailable));
     }
 }
