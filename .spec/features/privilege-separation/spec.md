@@ -1,7 +1,7 @@
 # Spec: Privilege separation
 
 > feature: privilege-separation
-> status: draft
+> status: in-implementation
 
 ## Context
 
