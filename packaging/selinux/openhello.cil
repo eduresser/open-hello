@@ -15,6 +15,12 @@
 
 (allow policykit_auth_t openhello_var_run_t (dir (getattr open search)))
 (allow policykit_auth_t openhello_var_run_t (sock_file (getattr write)))
+(allow xdm_t openhello_var_run_t (dir (getattr open search)))
+(allow xdm_t openhello_var_run_t (sock_file (getattr write)))
+
+; at the login screen the module finds the real login-manager unit by reading where the
+; display-manager.service alias points (Fedora, Debian and Arch ship it as a symlink).
+(allow xdm_t systemd_unit_file_t (lnk_file (read)))
 
 ; giving /run/openhello its own type also takes it out of the generic var_run_t rules systemd
 ; (init_t) already has to manage sockets it activates (RuntimeDirectory=openhello,
@@ -28,4 +34,4 @@
 ; no dedicated domain yet (that needs labeling its binary outside this module), so this stays
 ; scoped to the domain keyd actually runs as.
 (allow policykit_auth_t unconfined_service_t (unix_stream_socket (connectto)))
-(allow xdm_t var_run_t (sock_file (getattr write)))
+(allow xdm_t unconfined_service_t (unix_stream_socket (connectto)))

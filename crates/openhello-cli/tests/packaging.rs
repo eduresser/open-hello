@@ -375,6 +375,20 @@ fn the_polkit_helper_connects_only_to_keyds_own_socket_type_not_every_var_run_t_
     assert!(!module.contains("(allow policykit_auth_t var_run_t (sock_file"), "{module}");
 }
 
+// @spec:AC-102
+#[test]
+fn the_login_manager_reaches_keyds_socket_and_reads_the_display_manager_alias() {
+    let module = fs::read_to_string(repo().join("packaging/selinux/openhello.cil")).unwrap();
+    for rule in [
+        "(allow xdm_t openhello_var_run_t (dir (getattr open search)))",
+        "(allow xdm_t openhello_var_run_t (sock_file (getattr write)))",
+        "(allow xdm_t systemd_unit_file_t (lnk_file (read)))",
+    ] {
+        assert!(module.contains(rule), "{rule}\n{module}");
+    }
+    assert!(!module.contains("(allow xdm_t var_run_t"), "the login manager must not keep every var_run_t socket: {module}");
+}
+
 // @spec:AC-120
 #[test]
 fn the_sudo_own_password_polkit_prompt_says_the_account_becomes_an_administrator() {
