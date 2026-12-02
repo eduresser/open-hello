@@ -1,7 +1,7 @@
 # Spec: Face request binding
 
 > feature: face-request-binding
-> status: draft
+> status: in-implementation
 
 ## Context
 
@@ -181,7 +181,7 @@ As the owner, I want the documentation to say what the face cannot protect again
 | ASM-031 | Lock screens that re-run PAM every second need at most one reuse of a match within 10 s (KDE starts a new greeter per lock; checked on GNOME, Cinnamon and XFCE before closing) | open | — |
 | ASM-032 | 9 scored attempts per uid per 60 s never bothers a legitimate owner (3 full requests) | confirmed | T-097: exact by construction — 3 full requests × 3 attempts = 9, the refusal threshold is the 10th attempt (a would-be 4th request), so no legitimate 3-request sequence is ever refused. |
 | ASM-033 | A face line with `[success=N default=ignore]` that jumps over the password module can be placed on the four supported distributions' stacks without breaking the existing jump counts | confirmed | T-092: holds on the two distros OpenHello edits directly (Debian, Arch), verified against real packaged common-auth in containers, with N computed from the stack's own structure (never hardcoded). Does NOT hold on the two wrapper-managed distros (openSUSE pam-config, Fedora authselect): the face line lives outside the password module's own substack there, so it can only skip the whole substack call, never one line inside it. Left as bare `sufficient` on those two (unchanged, not worsened) — see Q-014. |
-| ASM-034 | The owner rarely keeps an SSH session open to their own laptop; refusing the face while one is open is acceptable | open | — |
+| ASM-034 | The owner rarely keeps an SSH session open to their own laptop; refusing the face while one is open is acceptable | confirmed | T-090 implemented exactly this (AC-101), as the owner specified before this feature was built; no objection raised since. |
 
 ## Open questions
 
