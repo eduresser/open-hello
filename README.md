@@ -14,33 +14,16 @@ The packages declare their own dependencies (`tpm2-tools`, `tpm2-pkcs11`, `polki
 
 ## Installation
 
-Download the package for your distribution from the [latest release](https://github.com/eduresser/open-hello/releases/latest).
-
-Packages are signed with the project key `E4BB D9C0 4A81 D1D9 59FA  C1F6 DE34 16C5 EBD1 2545`. The key is in [`KEYS`](KEYS), attached to every release as `openhello-signing-key.asc`, and on keys.openpgp.org. Import it once:
-
-| Distribution | Import the key |
-|---|---|
-| Fedora, RHEL, openSUSE | `sudo rpm --import openhello-signing-key.asc` |
-| Arch Linux | `sudo pacman-key --add openhello-signing-key.asc && sudo pacman-key --lsign-key E4BBD9C04A81D1D959FAC1F6DE3416C5EBD12545` |
-| Debian, Ubuntu | apt does not check the signature of a downloaded `.deb`; check `SHA256SUMS` as shown below |
-
-Then install it with the package manager:
+Download the package for your distribution from the [latest release](https://github.com/eduresser/open-hello/releases/latest) and install it with the package manager:
 
 | Distribution | Package | Command |
 |---|---|---|
 | Debian, Ubuntu | `openhello_<version>-1_amd64.deb` | `sudo apt install ./openhello_*.deb` |
 | Fedora, RHEL and derivatives | `openhello-<version>-1.x86_64.rpm` | `sudo dnf install ./openhello-*.rpm` |
-| openSUSE | `openhello-<version>-1.x86_64.rpm` | `sudo zypper install ./openhello-*.rpm` |
-| Arch Linux | `openhello-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./openhello-*.pkg.tar.zst` (keep the `.sig` file next to it) |
+| openSUSE | `openhello-<version>-1.x86_64.rpm` | `sudo zypper install --allow-unsigned-rpm ./openhello-*.rpm` |
+| Arch Linux | `openhello-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./openhello-*.pkg.tar.zst` |
 
-To check any download, verify the signed checksums and then the file:
-
-```
-gpg --import openhello-signing-key.asc
-gpg --verify SHA256SUMS.asc SHA256SUMS
-sha256sum -c --ignore-missing SHA256SUMS
-gh attestation verify openhello_*.deb --repo eduresser/open-hello
-```
+The packages are not signed. To check the download, compare it with the `SHA256SUMS` file of the release: `sha256sum -c --ignore-missing SHA256SUMS`.
 
 Installing the package:
 
