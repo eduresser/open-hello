@@ -1,8 +1,6 @@
 # open-hello
 
-Face login for Linux, modeled on Windows Hello: your face authorizes the use of a key held in the TPM, instead of being treated like a password.
-
-It works with `sudo`, the lock screen and any service that authenticates through PAM. If the face is not recognized, the system asks for the password as usual.
+Face login for Linux, modeled on Windows Hello: your face unlocks a key held in the TPM instead of standing in for a password. Works with `sudo`, the lock screen, and any PAM-authenticated service — falls back to the password when the face isn't recognized.
 
 ## Requirements
 
@@ -46,7 +44,7 @@ sudo scripts/install.sh
 
 The script builds the project, downloads the models and ONNX Runtime with checksum verification, installs the services and enables the PAM module in the common authentication stack. Do not mix it with the package: the package warns when a copy from the script is still in `/usr/local/bin`.
 
-The face recognition window is optional: when the fontconfig and FreeType development files are installed, the script also builds it and installs the `openhello-gui` command and a menu entry; otherwise it skips the window, names the packages to install for your distribution, and everything else works.
+The face recognition window is optional: with the fontconfig and FreeType development files installed, the script also builds it and installs the `openhello-gui` command and a menu entry; otherwise it skips the window and names the packages to install for your distribution, with everything else unaffected.
 
 Options:
 
@@ -57,7 +55,9 @@ Options:
 | `--no-pam` | Installs without enabling PAM |
 | `--no-gui` | Skips the face recognition window |
 
-## Face recognition window
+## Usage
+
+### Face recognition window
 
 Open **Open Hello** from the application menu, or run `openhello-gui`.
 
@@ -72,22 +72,17 @@ Open **Open Hello** from the application menu, or run `openhello-gui`.
 </p>
 
 1. **Get started** asks for your password once, through polkit.
-2. Look at the camera. The oval turns green when a sample is accepted, and the bar shows the progress.
-3. After the last sample, the window shows **Saving your face…** while the face is stored and the login key is created in the TPM. This can take a few seconds.
-4. **Test** checks that the face is recognized. The result appears below the text: green when it worked, red with the reason when it did not.
+2. Look at the camera — the oval turns green per accepted sample, with a progress bar.
+3. **Saving your face…** stores the face and creates the login key in the TPM (a few seconds).
+4. **Test** checks recognition: green text when it works, red with the reason when it doesn't.
 
 The main screen, shown whenever a face is set up, offers **Test**, **Set up again** and **Delete face data**.
 
-**Use my face for admin prompts.** Some distributions, such as openSUSE, make `sudo` and `pkexec` ask for the root password; a face cannot answer that prompt. On those systems the window shows a switch, after setup and on the main screen:
+**Use my face for admin prompts.** On distributions where `sudo`/`pkexec` ask for the root password (openSUSE, for example), a switch on the setup-done and main screens lets your face — or your own password — answer instead: on, OpenHello adds a user-scoped sudoers drop-in and polkit rule; off, it removes them. Each toggle requires administrator authentication, and deleting your face data also turns it off. Hidden where `sudo` already accepts your own password.
 
-- On: OpenHello adds a sudoers drop-in and a polkit rule for your user only, so admin prompts accept your face or your own password.
-- Off: both files are removed and admin prompts ask for the root password again.
+Demo mode runs the window without hardware: `openhello-gui --demo` (`--demo-enrolled`, `--demo-sudo` for other states). `--trace-input` logs UI events to stderr for debugging lost clicks.
 
-Each change asks for administrator authentication. If the prompt is closed or refused, the switch stays where it was and the reason is shown. Deleting the face data also turns it off. The switch is hidden where `sudo` already asks for your own password.
-
-Demo mode runs the window without a camera, TPM or daemon: `openhello-gui --demo` (add `--demo-enrolled` for the main screen, `--demo-sudo` for the switch). When a click seems to be lost, run `openhello-gui --trace-input` and send the lines it prints on stderr: each pointer event, button click, worker command and screen change with its time in milliseconds, and no image data.
-
-## Usage
+### Command line
 
 ```bash
 openhello-cli enroll        # enroll your face
@@ -106,32 +101,7 @@ sudo openhello-cli admin restore UID        # same as turning it off
 
 Enroll from an active graphical session: polkit requires a local session to authorize the operation.
 
-## Attempt policy
-
-Each authentication request gets up to 3 recognition attempts within 10 seconds. After that, the system asks for the password. There is no persistent lockout.
-
-## How it works
-
-```mermaid
-flowchart TD
-    apps["sudo · lock screen · login"] -->|PAM| pam["pam_openhello"]
-    gui["openhello-gui<br/>setup, test, admin prompts"]
-    pam -->|D-Bus| bio["openhellod<br/>capture and recognition"]
-    pam -->|D-Bus| keyd["openhello-keyd<br/>TPM key, PKCS#11 tokens"]
-    gui -->|D-Bus| bio
-    gui -->|D-Bus| keyd
-    bio -. "short-lived ticket" .-> keyd
-    cam[("IR camera")] --> bio
-    keyd -->|signing key| tpm[("TPM 2.0")]
-    bio -->|sealed template key| tpm
-```
-
-- **`openhellod`**: captures frames from the IR camera, extracts the face embedding and compares it with the enrolled templates. It never touches the key.
-- **`openhello-keyd`**: holds one ECDSA P-256 key per user, created inside the TPM and non-exportable. It never sees biometric data.
-- **Ticket**: after a successful recognition, `openhellod` issues a signed, single-use ticket valid for 5 seconds. Only with it does `openhello-keyd` let the key sign the PAM challenge.
-- **Enrolled templates**: encrypted with AEAD, using a key sealed in the TPM. Destroying the key makes the data unusable.
-- **Recognition**: YuNet detects the face and AuraFace (`glintr100`) produces the embedding, through ONNX Runtime on CPU.
-- **Decision**: the threshold is calibrated against a target false accept rate (FAR), not an arbitrary distance cutoff. The IR emitter is switched on before every capture; if it does not turn on, authentication fails.
+Each authentication request allows 3 recognition attempts within 10 seconds, then falls back to the password; there is no persistent lockout.
 
 ## Known limitations
 
@@ -139,8 +109,8 @@ flowchart TD
 - Without the hardware isolation of Windows ("Enhanced Sign-in Security"), the anti-spoofing is weaker than Windows Hello's.
 - Fingerprint stays with the system's native `fprintd`; open-hello handles face only.
 - Graphical login through a display-manager greeter is not yet in scope.
-- A program already running as the signed-in user can trigger `sudo` while that user is in front of the camera, and the face would authorize it; this is the same limitation Windows Hello has, and OpenHello does not ask for an extra gesture to confirm intent. The face is refused for another user's account, a remote session (SSH), and any PAM service not on the explicit allow list.
-- On openSUSE (pam-config) and Fedora (authselect), the face line lives outside the password module's own managed stack file, so it cannot be scoped to skip only the password module there. If an administrator later adds `pam_faillock` preauth or a second authentication factor inside that managed file, a face success would skip it too. This is unchanged from before this feature, not worsened.
+- A program already running as the signed-in user can trigger `sudo` while that user is in front of the camera, and the face would authorize it — the same limitation Windows Hello has; OpenHello does not ask for an extra gesture to confirm intent. The face is refused for another user's account, a remote session (SSH), and any PAM service not on the explicit allow list.
+- On openSUSE (pam-config) and Fedora (authselect), the face line lives outside the password module's own managed stack file, so it cannot be scoped to skip only the password module there. If an administrator later adds `pam_faillock` preauth or a second authentication factor inside that managed file, a face success would skip it too (pre-existing behavior, not introduced by this feature).
 
 ## Repository layout
 
