@@ -19,6 +19,7 @@ ExecStart=@LIBEXECDIR@/openhellod \
 Restart=on-failure
 StateDirectory=openhello
 StateDirectoryMode=0700
+LimitCORE=0
 
 CapabilityBoundingSet=
 NoNewPrivileges=yes

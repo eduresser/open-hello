@@ -20,7 +20,7 @@
 - Notes: new unit `openhello-admin.socket/.service` and its binary (create alongside); keyd ticket socket allowed_uid becomes the openhello user; /var/lib/openhello ownership migrates on upgrade. Settles ASM-036, ASM-037. Verify on the four VMs before closing.
 - Effort: xhigh
 
-## T-103 — keyd: narrow writes, ticket key only to openhellod, no core dumps [pending]
+## T-103 — keyd: narrow writes, ticket key only to openhellod, no core dumps [done]
 - Refs: US-037, AC-126, AC-127, AC-128
 - Files: packaging/openhello-keyd.service, crates/openhello-keyd/src/ticket_socket.rs, crates/openhello-keyd/src/certificate.rs, crates/openhello-keyd/src/main.rs, crates/openhellod/src/main.rs, crates/openhello-keyd/tests/token_proxy.rs
 - Notes: move the pkcs11 subject map under /etc/openhello/auth; identify openhellod by cgroup or SO_PEERPIDFD, or pass the key by LoadCredential; LimitCORE=0 and PR_SET_DUMPABLE=0 in both daemons. Runs after T-102 (shared unit files).
