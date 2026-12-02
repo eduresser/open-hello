@@ -16,6 +16,13 @@
 (allow policykit_auth_t openhello_var_run_t (dir (getattr open search)))
 (allow policykit_auth_t openhello_var_run_t (sock_file (getattr write)))
 
+; giving /run/openhello its own type also takes it out of the generic var_run_t rules systemd
+; (init_t) already has to manage sockets it activates (RuntimeDirectory=openhello,
+; ListenStream=/run/openhello/admin.sock in openhello-admin.socket): it must still be able to
+; create and remove the socket file and the directory itself.
+(allow init_t openhello_var_run_t (dir (add_name remove_name rmdir write search open read getattr setattr)))
+(allow init_t openhello_var_run_t (sock_file (create unlink write setattr getattr)))
+
 ; connectto is checked against keyd's own process domain, not the socket path's file type, so
 ; narrowing it to openhello_var_run_t would deny the real connect and break face-login; keyd has
 ; no dedicated domain yet (that needs labeling its binary outside this module), so this stays

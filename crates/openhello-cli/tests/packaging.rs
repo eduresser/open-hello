@@ -335,12 +335,12 @@ fn the_selinux_module_is_loaded_and_removed_only_where_selinux_is_enabled() {
 }
 
 #[test]
-fn the_packaged_selinux_module_only_widens_the_polkit_helper_and_login_manager_domains() {
+fn the_packaged_selinux_module_only_widens_the_polkit_helper_login_manager_and_runtime_directory_owner_domains() {
     let module = fs::read_to_string(repo().join("packaging/selinux/openhello.cil")).unwrap();
     let rules: Vec<&str> = module.lines().filter(|l| !l.trim().is_empty() && !l.starts_with(';')).collect();
     assert!(!rules.is_empty());
     for rule in rules {
-        let is_allow = rule.starts_with("(allow policykit_auth_t ") || rule.starts_with("(allow xdm_t ");
+        let is_allow = rule.starts_with("(allow policykit_auth_t ") || rule.starts_with("(allow xdm_t ") || rule.starts_with("(allow init_t ");
         let is_type_decl = rule.starts_with("(type openhello_var_run_t")
             || rule.starts_with("(roletype object_r openhello_var_run_t")
             || rule.starts_with("(typeattributeset ")

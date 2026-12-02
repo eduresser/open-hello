@@ -196,6 +196,9 @@ contents:
   - dst: /etc/openhello/crls
     type: dir
     file_info: {mode: 0755}
+  - dst: /etc/openhello/auth
+    type: dir
+    file_info: {mode: 0755}
 
 scripts:
   postinstall: packaging/package/postinstall.sh
