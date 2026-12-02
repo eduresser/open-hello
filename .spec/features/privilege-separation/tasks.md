@@ -2,7 +2,7 @@
 
 > feature: privilege-separation
 
-## T-100 — Grant only to full administrators [pending]
+## T-100 — Grant only to full administrators [done]
 - Refs: US-035, AC-117, AC-118, AC-119, AC-120
 - Files: crates/openhellod/src/sudo_policy.rs, crates/openhellod/src/polkit_admin.rs, crates/openhellod/src/dbus_service.rs, crates/openhello-cli/src/admin.rs, crates/openhellod/io.openhello.Biometrics1.policy, crates/openhello-gui-core/src/strings.rs, packaging/package/postinstall.sh, crates/openhellod/tests/sudo_policy.rs, crates/openhellod/tests/polkit_admin.rs, crates/openhello-cli/tests/admin.rs, crates/openhello-cli/tests/packaging.rs
 - Notes: never call use_own_identity on Unavailable/OwnPassword; settles ASM-035 with fake_sudo fixtures; Q-009 decides the install-time path.
