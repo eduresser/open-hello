@@ -8,7 +8,7 @@
 - Notes: never call use_own_identity on Unavailable/OwnPassword; settles ASM-035 with fake_sudo fixtures; Q-009 decides the install-time path.
 - Effort: high
 
-## T-101 — Grants follow the account and never stay half written [pending]
+## T-101 — Grants follow the account and never stay half written [done]
 - Refs: US-036, AC-121, AC-122, AC-123
 - Files: crates/openhellod/src/polkit_admin.rs, crates/openhellod/src/sudo_policy.rs, crates/openhellod/src/dbus_service.rs, crates/openhellod/src/main.rs, crates/openhellod/tests/polkit_admin.rs, crates/openhellod/tests/sudo_policy.rs
 - Notes: polkit rule keyed by name and uid; prune on start; rollback; purge restores unconditionally. Runs after T-100 (shared files).
