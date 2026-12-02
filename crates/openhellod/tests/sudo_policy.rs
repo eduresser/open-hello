@@ -125,6 +125,18 @@ fn a_full_all_all_grant_without_targetpw_is_a_full_administrator() {
     assert!(colon_form.store().is_full_administrator(my_uid()));
 }
 
+// @spec:AC-122
+#[test]
+fn prune_stale_removes_drop_ins_whose_uid_no_longer_resolves_to_an_account() {
+    let fake = FakeSudo::new(TUMBLEWEED_DEFAULTS, Visudo::Accepts, Reads::DropIns);
+    fake.store().use_own_password(my_uid()).unwrap();
+    let stale = fake.drop_in(4_000_000_000);
+    fs::write(&stale, "Defaults:#4000000000 !targetpw, !rootpw, !runaspw\n").unwrap();
+    assert_eq!(fake.store().prune_stale(), vec![4_000_000_000]);
+    assert!(!stale.exists());
+    assert_eq!(fake.entries(), [format!("openhello-uid{}", my_uid())]);
+}
+
 #[test]
 fn restore_removes_only_the_uid_drop_in_and_is_idempotent() {
     let fake = FakeSudo::new(TUMBLEWEED_DEFAULTS, Visudo::Accepts, Reads::DropIns);

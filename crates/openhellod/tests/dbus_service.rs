@@ -1014,6 +1014,63 @@ fn polkit_rule(fake: &FakeSudo) -> std::path::PathBuf {
     fake.dir.path().join(format!("etc/polkit-1/rules.d/49-openhello-uid{}.rules", my_uid()))
 }
 
+// @spec:AC-123
+#[test]
+fn a_polkit_write_failure_rolls_back_the_sudoers_drop_in() {
+    let bus = PrivateBus::start();
+    let fake = FakeSudo::new(TUMBLEWEED_DEFAULTS, Visudo::Accepts, Reads::DropIns);
+    let engine = Engine { begins: Arc::default(), candidates: Vec::new() };
+    let core = Biometrics::new(Box::new(Sensor), Box::new(engine), Box::new(Storage::default()), DEFAULT_TARGET_FAR);
+    let blocked_rules = fake.dir.path().join("etc/polkit-1/rules.d");
+    std::fs::create_dir_all(blocked_rules.parent().unwrap()).unwrap();
+    std::fs::write(&blocked_rules, b"not a directory").unwrap();
+    let rules = openhellod::polkit_admin::PolkitAdminStore::new(&blocked_rules);
+    serve_service(&bus, Service::new(core, Arc::new(AllowAll)).with_sudo_policy(fake.store()).with_polkit_admin(rules));
+    let conn = client(&bus);
+    let error = proxy(&conn).call::<_, _, String>("UseOwnPasswordForSudo", &(my_uid(),)).unwrap_err();
+    assert!(error.to_string().contains("sudo could not be changed"), "{error}");
+    assert!(!fake.drop_in(my_uid()).exists(), "the sudoers drop-in must be rolled back when the polkit rule fails to write");
+}
+
+#[derive(Default)]
+struct FailingPurgeStorage(std::collections::BTreeMap<u32, Vec<u8>>);
+
+impl StorageBackend for FailingPurgeStorage {
+    fn put(&mut self, uid: u32, template: &[u8]) -> Result<(), DaemonError> {
+        self.0.insert(uid, template.to_vec());
+        Ok(())
+    }
+
+    fn get(&mut self, uid: u32) -> Result<Vec<u8>, DaemonError> {
+        self.0.get(&uid).cloned().ok_or(DaemonError::NotFound)
+    }
+
+    fn list_uids(&mut self) -> Result<Vec<u32>, DaemonError> {
+        Ok(self.0.keys().copied().collect())
+    }
+
+    fn purge(&mut self, _uid: u32) -> Result<(), DaemonError> {
+        Err(DaemonError::Backend("template purge failed".into()))
+    }
+}
+
+// @spec:AC-123
+#[test]
+fn purge_restores_the_sudo_policy_even_when_the_backend_purge_fails() {
+    let bus = PrivateBus::start();
+    let fake = FakeSudo::new(TUMBLEWEED_DEFAULTS, Visudo::Accepts, Reads::DropIns);
+    fake.store().use_own_password(my_uid()).unwrap();
+    let rules = openhellod::polkit_admin::PolkitAdminStore::new(fake.dir.path().join("etc/polkit-1/rules.d"));
+    rules.use_own_identity(my_uid(), false).unwrap();
+    let engine = Engine { begins: Arc::default(), candidates: Vec::new() };
+    let core = Biometrics::new(Box::new(Sensor), Box::new(engine), Box::new(FailingPurgeStorage::default()), DEFAULT_TARGET_FAR);
+    serve_service(&bus, Service::new(core, Arc::new(AllowAll)).with_sudo_policy(fake.store()).with_polkit_admin(rules));
+    let conn = client(&bus);
+    assert!(proxy(&conn).call::<_, _, bool>("Purge", &(my_uid(),)).is_err());
+    assert!(!fake.drop_in(my_uid()).exists(), "the sudoers drop-in must be restored even when the backend purge fails");
+    assert!(!polkit_rule(&fake).exists(), "the polkit rule must be restored even when the backend purge fails");
+}
+
 struct CountingSensor(Arc<AtomicUsize>);
 
 impl SensorBackend for CountingSensor {

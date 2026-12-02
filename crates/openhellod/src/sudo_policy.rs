@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 const SYSTEM_DROP_IN_DIR: &str = "/etc/sudoers.d";
+const DROP_IN_PREFIX: &str = "openhello-uid";
 const TARGET_PASSWORD_OPTIONS: [&str; 3] = ["targetpw", "rootpw", "runaspw"];
 const DEFAULTS_HEADER: &str = "Matching Defaults entries for ";
 const COMMANDS_HEADER: &str = "may run the following commands";
@@ -92,7 +93,21 @@ impl SudoPolicyStore {
     }
 
     fn drop_in(&self, uid: u32) -> PathBuf {
-        self.drop_in_dir.join(format!("openhello-uid{uid}"))
+        self.drop_in_dir.join(format!("{DROP_IN_PREFIX}{uid}"))
+    }
+
+    pub fn prune_stale(&self) -> Vec<u32> {
+        let Ok(entries) = fs::read_dir(&self.drop_in_dir) else {
+            return Vec::new();
+        };
+        let mut pruned = Vec::new();
+        for entry in entries.flatten() {
+            let Some(uid) = drop_in_uid(&entry.file_name().to_string_lossy()) else { continue };
+            if user_name(uid).is_none() && fs::remove_file(entry.path()).is_ok() {
+                pruned.push(uid);
+            }
+        }
+        pruned
     }
 
     pub fn detect(&self, uid: u32) -> SudoPolicy {
@@ -186,6 +201,10 @@ impl SudoPolicyStore {
             Err(format!("visudo rejected the drop-in: {}", String::from_utf8_lossy(&output.stderr).trim()))
         }
     }
+}
+
+fn drop_in_uid(file_name: &str) -> Option<u32> {
+    file_name.strip_prefix(DROP_IN_PREFIX)?.parse().ok()
 }
 
 pub(crate) fn user_name(uid: u32) -> Option<String> {

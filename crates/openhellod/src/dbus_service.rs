@@ -260,6 +260,15 @@ impl Service {
         self.with_core(move |core| core.verify_cancellable(uid, challenge, &|| gone.load(Ordering::SeqCst))).await
     }
 
+    pub fn prune_stale_grants(&self) {
+        for uid in self.sudo.prune_stale() {
+            self.logger.log(Level::Info, "sudo-policy-pruned", &[("uid", Value::Uid(uid))]);
+        }
+        for uid in self.polkit_admin.prune_stale() {
+            self.logger.log(Level::Info, "polkit-admin-pruned", &[("uid", Value::Uid(uid))]);
+        }
+    }
+
     pub fn with_polkit_admin(mut self, store: PolkitAdminStore) -> Self {
         self.polkit_admin = Arc::new(store);
         self
@@ -272,15 +281,18 @@ impl Service {
 
     async fn restore_sudo_policy(&self, uid: u32) {
         let (store, admin) = (self.sudo.clone(), self.polkit_admin.clone());
-        let restored = blocking::unblock(move || {
-            let sudo = store.restore(uid);
-            let polkit = admin.restore(uid);
-            Ok(sudo? | polkit?)
-        });
-        match restored.await {
-            Ok(true) => self.logger.log(Level::Info, "sudo-policy-restored", &[("uid", Value::Uid(uid))]),
-            Ok(false) => {}
-            Err(reason) => self.logger.log(Level::Warn, "sudo-policy-restore-failed", &[("uid", Value::Uid(uid)), ("reason", Value::Reason(reason))]),
+        let (sudo, polkit) = blocking::unblock(move || (store.restore(uid), admin.restore(uid))).await;
+        match (sudo, polkit) {
+            (Ok(sudo_removed), Ok(polkit_removed)) => {
+                if sudo_removed || polkit_removed {
+                    self.logger.log(Level::Info, "sudo-policy-restored", &[("uid", Value::Uid(uid))]);
+                }
+            }
+            (sudo, polkit) => {
+                for reason in [sudo.err(), polkit.err()].into_iter().flatten() {
+                    self.logger.log(Level::Warn, "sudo-policy-restore-failed", &[("uid", Value::Uid(uid)), ("reason", Value::Reason(reason))]);
+                }
+            }
         }
     }
 
@@ -579,8 +591,9 @@ impl Service {
         #[zbus(header)] header: Header<'_>,
     ) -> Result<bool, ServiceError> {
         self.authorize(conn, &header, Action::Purge, uid).await?;
-        self.with_core(move |core| core.purge(uid)).await?;
+        let purged = self.with_core(move |core| core.purge(uid)).await;
         self.restore_sudo_policy(uid).await;
+        purged?;
         Ok(true)
     }
 
@@ -645,7 +658,12 @@ impl Service {
         let switched = blocking::unblock(move || {
             let before = store.detect(uid);
             let policy = store.use_own_password(uid)?;
-            admin.use_own_identity(uid, before != SudoPolicy::OwnPassword)?;
+            if let Err(reason) = admin.use_own_identity(uid, before != SudoPolicy::OwnPassword) {
+                if before == SudoPolicy::RootPassword {
+                    let _ = store.restore(uid);
+                }
+                return Err(reason);
+            }
             Ok::<_, String>(policy)
         });
         match switched.await {
