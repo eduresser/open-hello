@@ -17,6 +17,7 @@ ExecStart=@LIBEXECDIR@/openhellod \
   --state-dir /var/lib/openhello \
   --engine-config /etc/openhello/engine.json
 Restart=on-failure
+RestartSec=2
 StateDirectory=openhello
 StateDirectoryMode=0700
 LimitCORE=0

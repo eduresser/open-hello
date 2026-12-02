@@ -138,7 +138,7 @@ const OBJECT_PATH: &str = "/io/openhello/Biometrics1";
 const ALREADY_DECIDED: &str = "io.openhello.Error.AlreadyDecided";
 const DEFAULT_AUTH_DIR: &str = "/etc/openhello/auth";
 const ROOT_UID: u32 = 0;
-const DEFAULT_ALLOWED_SERVICES: [&str; 15] = [
+const DEFAULT_ALLOWED_SERVICES: [&str; 22] = [
     "sudo",
     "sudo-i",
     "polkit-1",
@@ -146,7 +146,14 @@ const DEFAULT_ALLOWED_SERVICES: [&str; 15] = [
     "kscreensaver",
     "gdm-password",
     "sddm",
+    "plasmalogin",
     "lightdm",
+    "greetd",
+    "ly",
+    "lxdm",
+    "cosmic-greeter",
+    "gtklock",
+    "waylock",
     "xscreensaver",
     "cinnamon-screensaver",
     "mate-screensaver",

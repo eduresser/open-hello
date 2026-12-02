@@ -425,6 +425,15 @@ fn openhellod_service_runs_unprivileged_with_no_access_to_the_admin_files() {
     assert!(unit.contains("DeviceAllow=/dev/tpmrm0 rw"), "template-key unseal still needs the TPM: {unit}");
 }
 
+#[test]
+fn a_camera_that_appears_after_boot_starts_openhellod_without_manual_steps() {
+    let rule = fs::read_to_string(repo().join("packaging/udev/60-openhello.rules")).unwrap();
+    assert!(rule.contains(r#"SUBSYSTEM=="video4linux""#) && rule.contains(r#"ENV{SYSTEMD_WANTS}+="openhellod.service""#), "{rule}");
+    assert!(packaged_destinations().contains(&"/usr/lib/udev/rules.d/60-openhello.rules".to_string()));
+    let unit = fs::read_to_string(repo().join("packaging/openhellod.service")).unwrap();
+    assert!(unit.lines().any(|l| l == "RestartSec=2"), "five instant restarts would exhaust the start limit before a late camera appears: {unit}");
+}
+
 // @spec:AC-127
 #[test]
 fn keyd_can_hand_its_ticket_socket_to_the_unprivileged_openhellod() {
