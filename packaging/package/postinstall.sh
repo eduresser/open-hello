@@ -2,18 +2,19 @@
 # Runs after install and after upgrade on deb, rpm and Arch; PAM is enabled only the first time so a later `pam disable` survives upgrades.
 set -u
 
-STATE_DIR="${OPENHELLO_PKG_STATE_DIR:-/var/lib/openhello}"
-SYSTEMD_RUN_DIR="${OPENHELLO_PKG_SYSTEMD_RUN_DIR:-/run/systemd/system}"
+STATE_DIR="/var/lib/openhello"
+SYSTEMD_RUN_DIR="/run/systemd/system"
 PAM_DECIDED="$STATE_DIR/pam-enabled-by-package"
 ADMIN_DECIDED="$STATE_DIR/admin-own-password-by-package"
 INSTALLER_UID="${SUDO_UID:-${PKEXEC_UID:-}}"
-SELINUX_MODULE="${OPENHELLO_PKG_SELINUX_MODULE:-/usr/share/openhello/selinux/openhello.cil}"
+SELINUX_MODULE="/usr/share/openhello/selinux/openhello.cil"
 
-SERVICE_ACCOUNT="${OPENHELLO_PKG_SERVICE_ACCOUNT:-openhello}"
-GETENT="${OPENHELLO_PKG_GETENT:-getent}"
-GROUPADD="${OPENHELLO_PKG_GROUPADD:-groupadd}"
-USERADD="${OPENHELLO_PKG_USERADD:-useradd}"
-USERMOD="${OPENHELLO_PKG_USERMOD:-usermod}"
+SERVICE_ACCOUNT="openhello"
+GETENT="getent"
+GROUPADD="groupadd"
+USERADD="useradd"
+USERMOD="usermod"
+OPENHELLO_CLI="/usr/bin/openhello-cli"
 
 warn() { echo "openhello: $*" >&2; }
 
@@ -50,21 +51,21 @@ if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled && command -v sem
   semodule -i "$SELINUX_MODULE" || warn "could not load the SELinux module; pkexec and other polkit prompts will ask for the password"
 fi
 
-openhello-cli pam migrate >/dev/null 2>&1 || warn "could not migrate PAM files left by an earlier installer; run: sudo openhello-cli pam migrate"
+"$OPENHELLO_CLI" pam migrate >/dev/null 2>&1 || warn "could not migrate PAM files left by an earlier installer; run: sudo openhello-cli pam migrate"
 
 if [ ! -e "$PAM_DECIDED" ]; then
-  if openhello-cli pam enable; then
+  if "$OPENHELLO_CLI" pam enable; then
     : > "$PAM_DECIDED"
   else
     warn "could not enable face sign-in in the common PAM stack; passwords are untouched. Enable later with: sudo openhello-cli pam enable"
   fi
 else
-  openhello-cli pam upgrade >/dev/null 2>&1 || warn "could not add the password capture line to the common PAM stack; run: sudo openhello-cli pam upgrade"
+  "$OPENHELLO_CLI" pam upgrade >/dev/null 2>&1 || warn "could not add the password capture line to the common PAM stack; run: sudo openhello-cli pam upgrade"
 fi
 
 # Whoever ran the install through sudo or pkexec already proved they are an administrator.
 if [ ! -e "$ADMIN_DECIDED" ] && [ -n "$INSTALLER_UID" ] && [ "$INSTALLER_UID" != 0 ]; then
-  if openhello-cli admin own-password "$INSTALLER_UID" >/dev/null; then
+  if "$OPENHELLO_CLI" admin own-password "$INSTALLER_UID" >/dev/null; then
     : > "$ADMIN_DECIDED"
   else
     warn "sudo and admin prompts keep asking for the root password; open Open Hello to let them accept your face"

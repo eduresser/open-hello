@@ -58,20 +58,34 @@ impl Sandbox {
         self.run_with(script, args, &[])
     }
 
+    // Shipped scripts hardcode real system paths and call openhello-cli by absolute path
+    // (@spec:AC-130). Tests never set those paths through environment overrides: instead this
+    // rewrites a private copy of the real script, substituting the sandbox's paths for the
+    // shipped ones, so the script's actual logic still runs end to end.
+    fn sandboxed_script(&self, script: &str) -> PathBuf {
+        let original = fs::read_to_string(repo().join("packaging/package").join(script)).unwrap();
+        let rewritten = original
+            .replace("/var/lib/openhello", &self.state().to_string_lossy())
+            .replace("/run/systemd/system", &self.dir.path().join("systemd").to_string_lossy())
+            .replace("/etc/sudoers.d", &self.sudoers().to_string_lossy())
+            .replace("/etc/polkit-1/rules.d", &self.polkit_rules().to_string_lossy())
+            .replace("/usr/share/openhello/selinux/openhello.cil", "/pkg/openhello.cil")
+            .replace("/usr/bin/openhello-cli", "openhello-cli");
+        let path = self.dir.path().join(script);
+        fs::write(&path, rewritten).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
     fn run_with(&self, script: &str, args: &[&str], env: &[(&str, &str)]) -> (i32, String) {
         let path = format!("{}:{}", self.dir.path().join("bin").display(), std::env::var("PATH").unwrap());
         let out = Command::new("sh")
             .env_remove("SUDO_UID")
             .env_remove("PKEXEC_UID")
             .envs(env.iter().copied())
-            .arg(repo().join("packaging/package").join(script))
+            .arg(self.sandboxed_script(script))
             .args(args)
             .env("PATH", path)
-            .env("OPENHELLO_PKG_STATE_DIR", self.state())
-            .env("OPENHELLO_PKG_SYSTEMD_RUN_DIR", self.dir.path().join("systemd"))
-            .env("OPENHELLO_PKG_SUDOERS_DIR", self.sudoers())
-            .env("OPENHELLO_PKG_POLKIT_RULES_DIR", self.polkit_rules())
-            .env("OPENHELLO_PKG_SELINUX_MODULE", "/pkg/openhello.cil")
             .output()
             .unwrap();
         (out.status.code().unwrap(), String::from_utf8_lossy(&out.stderr).into_owned())
@@ -88,6 +102,30 @@ impl Sandbox {
     fn calls(&self) -> String {
         fs::read_to_string(self.dir.path().join("calls")).unwrap_or_default()
     }
+}
+
+// @spec:AC-130
+#[test]
+fn shipped_scripts_use_absolute_paths_and_ignore_openhello_pkg_variables() {
+    for script in ["postinstall.sh", "preremove.sh"] {
+        let text = fs::read_to_string(repo().join("packaging/package").join(script)).unwrap();
+        assert!(!text.contains("OPENHELLO_PKG_"), "{script} still reads a test override: {text}");
+        assert!(text.contains("/usr/bin/openhello-cli"), "{script} must call openhello-cli by absolute path: {text}");
+        assert!(!text.contains("\nopenhello-cli "), "{script} must not call openhello-cli by bare name: {text}");
+    }
+
+    let sandbox = Sandbox::new(0);
+    let (status, _) = sandbox.run_with(
+        "postinstall.sh",
+        &["configure"],
+        &[
+            ("OPENHELLO_PKG_STATE_DIR", "/nonexistent-should-be-ignored"),
+            ("OPENHELLO_PKG_SELINUX_MODULE", "/nonexistent-should-be-ignored.cil"),
+        ],
+    );
+    assert_eq!(status, 0);
+    assert!(sandbox.state().join("pam-enabled-by-package").exists(), "the sandbox's own state dir must still be used");
+    assert!(!Path::new("/nonexistent-should-be-ignored").exists());
 }
 
 #[test]

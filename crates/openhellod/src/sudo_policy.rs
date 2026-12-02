@@ -11,6 +11,12 @@ const TARGET_PASSWORD_OPTIONS: [&str; 3] = ["targetpw", "rootpw", "runaspw"];
 const DEFAULTS_HEADER: &str = "Matching Defaults entries for ";
 const COMMANDS_HEADER: &str = "may run the following commands";
 const FULL_ADMIN_GRANTS: [&str; 2] = ["(ALL) ALL", "(ALL : ALL) ALL"];
+const SUDO_CANDIDATES: [&str; 2] = ["/usr/bin/sudo", "/bin/sudo"];
+const VISUDO_CANDIDATES: [&str; 2] = ["/usr/sbin/visudo", "/sbin/visudo"];
+
+fn resolve_helper(candidates: &[&str]) -> PathBuf {
+    candidates.iter().find(|path| fs::metadata(path).is_ok()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(candidates[0]))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SudoPolicy {
@@ -85,7 +91,7 @@ pub struct SudoPolicyStore {
 
 impl SudoPolicyStore {
     pub fn system() -> Self {
-        Self::new(SYSTEM_DROP_IN_DIR, "sudo", "visudo")
+        Self::new(SYSTEM_DROP_IN_DIR, resolve_helper(&SUDO_CANDIDATES), resolve_helper(&VISUDO_CANDIDATES))
     }
 
     pub fn new(drop_in_dir: impl Into<PathBuf>, sudo: impl Into<PathBuf>, visudo: impl Into<PathBuf>) -> Self {
