@@ -14,7 +14,7 @@
 - Notes: polkit rule keyed by name and uid; prune on start; rollback; purge restores unconditionally. Runs after T-100 (shared files).
 - Effort: medium
 
-## T-102 — openhellod unprivileged, admin writes in a root helper [pending]
+## T-102 — openhellod unprivileged, admin writes in a root helper [done]
 - Refs: US-037, AC-124, AC-125
 - Files: packaging/openhellod.service, packaging/io.openhello.Biometrics1.conf, packaging/nfpm.yaml, packaging/package/postinstall.sh, crates/openhellod/src/main.rs, crates/openhellod/src/dbus_service.rs, crates/openhello-keyd/src/config.rs, packaging/openhello-keyd.service, crates/openhello-cli/tests/packaging.rs
 - Notes: new unit `openhello-admin.socket/.service` and its binary (create alongside); keyd ticket socket allowed_uid becomes the openhello user; /var/lib/openhello ownership migrates on upgrade. Settles ASM-036, ASM-037. Verify on the four VMs before closing.

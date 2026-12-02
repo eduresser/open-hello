@@ -117,8 +117,8 @@ As the owner, I want the daemon that parses camera frames to run with as little 
 | ID | Assumption | Status | Resolution |
 |---|---|---|---|
 | ASM-035 | "Full administrator" = `sudo -l -U user` lists `(ALL) ALL` or `(ALL : ALL) ALL`. Under openSUSE `targetpw` every user lists `ALL ALL=(ALL) ALL`, so there the real gate is knowing the root password: the installer typed it for `sudo`, and the window switch asks for it through `auth_admin` | open | — |
-| ASM-036 | openhellod works as a dedicated user with SupplementaryGroups=video tss (camera, emitter XU ioctl, TPM template key) | open | — |
-| ASM-037 | The admin helper can be a socket-activated root service that identifies openhellod by its cgroup | open | — |
+| ASM-036 | openhellod works as a dedicated user with SupplementaryGroups=video tss (camera, emitter XU ioctl, TPM template key) | open | T-102 implemented and unit-tested this; real group-membership device access only provable on the VM pass (see T-102's report in the privilege-separation execution log). |
+| ASM-037 | The admin helper can be a socket-activated root service that identifies openhellod by its cgroup | invalidated | T-102: the codebase's established peer-identification pattern (keyd's ticket socket) uses SO_PEERCRED uid, not cgroup; the helper matches that instead — simpler and consistent, no behavior change needed. |
 
 ## Open questions
 
