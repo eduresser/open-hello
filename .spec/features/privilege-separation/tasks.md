@@ -32,7 +32,7 @@
 - Notes: define openhello_var_run_t with a file transition for /run/openhello; test on the owner's openSUSE (polkit helper memory).
 - Effort: medium
 
-## T-105 — Absolute helper paths, no test hooks in package scripts [pending]
+## T-105 — Absolute helper paths, no test hooks in package scripts [done]
 - Refs: US-037, AC-130
 - Files: crates/openhellod/src/sudo_policy.rs, packaging/package/postinstall.sh, packaging/package/preremove.sh, crates/openhello-cli/tests/packaging.rs
 - Notes: call /usr/bin/openhello-cli; tests inject paths through a non-shipped wrapper instead of env.
