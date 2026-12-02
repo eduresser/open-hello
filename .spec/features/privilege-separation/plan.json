@@ -1,0 +1,139 @@
+{
+  "runId": "open-hello-privilege-separation-mx5dbk3m",
+  "feature": "privilege-separation",
+  "agent": "claude",
+  "mode": "sequential",
+  "parallelize": null,
+  "forcedModel": null,
+  "forcedEffort": null,
+  "generatedAt": "2026-12-02 00:08",
+  "workBranch": "spec/privilege-separation",
+  "baseDir": ".spec/features/privilege-separation",
+  "specDir": ".spec",
+  "repoName": "open-hello",
+  "logsDir": "../onp-worktrees/open-hello-privilege-separation-logs",
+  "waves": [],
+  "tracks": [],
+  "sequentialTasks": [
+    {
+      "id": "T-100",
+      "title": "Grant only to full administrators",
+      "model": "claude-sonnet-5",
+      "effort": "high",
+      "files": [
+        "crates/openhellod/src/sudo_policy.rs",
+        "crates/openhellod/src/polkit_admin.rs",
+        "crates/openhellod/src/dbus_service.rs",
+        "crates/openhello-cli/src/admin.rs",
+        "crates/openhellod/io.openhello.Biometrics1.policy",
+        "crates/openhello-gui-core/src/strings.rs",
+        "packaging/package/postinstall.sh",
+        "crates/openhellod/tests/sudo_policy.rs",
+        "crates/openhellod/tests/polkit_admin.rs",
+        "crates/openhello-cli/tests/admin.rs",
+        "crates/openhello-cli/tests/packaging.rs"
+      ],
+      "refs": [
+        "US-035",
+        "AC-117",
+        "AC-118",
+        "AC-119",
+        "AC-120"
+      ]
+    },
+    {
+      "id": "T-101",
+      "title": "Grants follow the account and never stay half written",
+      "model": "claude-sonnet-5",
+      "effort": "medium",
+      "files": [
+        "crates/openhellod/src/polkit_admin.rs",
+        "crates/openhellod/src/sudo_policy.rs",
+        "crates/openhellod/src/dbus_service.rs",
+        "crates/openhellod/src/main.rs",
+        "crates/openhellod/tests/polkit_admin.rs",
+        "crates/openhellod/tests/sudo_policy.rs"
+      ],
+      "refs": [
+        "US-036",
+        "AC-121",
+        "AC-122",
+        "AC-123"
+      ]
+    },
+    {
+      "id": "T-102",
+      "title": "openhellod unprivileged, admin writes in a root helper",
+      "model": "claude-sonnet-5",
+      "effort": "xhigh",
+      "files": [
+        "packaging/openhellod.service",
+        "packaging/io.openhello.Biometrics1.conf",
+        "packaging/nfpm.yaml",
+        "packaging/package/postinstall.sh",
+        "crates/openhellod/src/main.rs",
+        "crates/openhellod/src/dbus_service.rs",
+        "crates/openhello-keyd/src/config.rs",
+        "packaging/openhello-keyd.service",
+        "crates/openhello-cli/tests/packaging.rs"
+      ],
+      "refs": [
+        "US-037",
+        "AC-124",
+        "AC-125"
+      ]
+    },
+    {
+      "id": "T-103",
+      "title": "keyd: narrow writes, ticket key only to openhellod, no core dumps",
+      "model": "claude-sonnet-5",
+      "effort": "high",
+      "files": [
+        "packaging/openhello-keyd.service",
+        "crates/openhello-keyd/src/ticket_socket.rs",
+        "crates/openhello-keyd/src/certificate.rs",
+        "crates/openhello-keyd/src/main.rs",
+        "crates/openhellod/src/main.rs",
+        "crates/openhello-keyd/tests/token_proxy.rs"
+      ],
+      "refs": [
+        "US-037",
+        "AC-126",
+        "AC-127",
+        "AC-128"
+      ]
+    },
+    {
+      "id": "T-104",
+      "title": "SELinux: connect only to keyd's socket",
+      "model": "claude-sonnet-5",
+      "effort": "medium",
+      "files": [
+        "packaging/selinux/openhello.cil",
+        "crates/openhello-cli/tests/packaging.rs"
+      ],
+      "refs": [
+        "US-037",
+        "AC-129"
+      ]
+    },
+    {
+      "id": "T-105",
+      "title": "Absolute helper paths, no test hooks in package scripts",
+      "model": "claude-sonnet-5",
+      "effort": "low",
+      "files": [
+        "crates/openhellod/src/sudo_policy.rs",
+        "packaging/package/postinstall.sh",
+        "packaging/package/preremove.sh",
+        "crates/openhello-cli/tests/packaging.rs"
+      ],
+      "refs": [
+        "US-037",
+        "AC-130"
+      ]
+    }
+  ],
+  "doneTasks": [],
+  "warnings": []
+}
