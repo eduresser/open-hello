@@ -3,7 +3,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use openhello_ticket::{Issuer, TicketKey, KEY_LEN};
+use openhello_ticket::{Issuer, TicketKey, CHALLENGE_DIGEST_LEN, KEY_LEN};
 
 pub const SOCKET_ENV: &str = "OPENHELLO_KEYD_TICKET_SOCKET";
 const OP_TICKET_KEY: u8 = 1;
@@ -53,13 +53,13 @@ impl TicketClient {
             .map(Self::new)
     }
 
-    pub fn deliver(&mut self, uid: u32) -> TicketDelivery {
+    pub fn deliver(&mut self, uid: u32, challenge: Option<[u8; CHALLENGE_DIGEST_LEN]>) -> TicketDelivery {
         let had_cached_key = self.key.is_some();
-        let first = self.attempt(uid);
+        let first = self.attempt(uid, challenge);
         let retry = had_cached_key && !matches!(first, Attempt::Delivered);
         let last = if retry {
             self.key = None;
-            self.attempt(uid)
+            self.attempt(uid, challenge)
         } else {
             first
         };
@@ -70,7 +70,7 @@ impl TicketClient {
         }
     }
 
-    fn attempt(&mut self, uid: u32) -> Attempt {
+    fn attempt(&mut self, uid: u32, challenge: Option<[u8; CHALLENGE_DIGEST_LEN]>) -> Attempt {
         let Ok(mut stream) = self.connect() else {
             return Attempt::Unavailable;
         };
@@ -84,7 +84,12 @@ impl TicketClient {
                 None => return Attempt::Unavailable,
             },
         };
-        let Ok(ticket) = Issuer::new(key).issue(uid) else {
+        let issuer = Issuer::new(key);
+        let issued = match challenge {
+            Some(digest) => issuer.issue_for_challenge(uid, digest),
+            None => issuer.issue(uid),
+        };
+        let Ok(ticket) = issued else {
             return Attempt::Unavailable;
         };
         match request(&mut stream, OP_TICKET, &ticket.encode(), 1) {
@@ -273,7 +278,7 @@ mod tests {
     fn delivery_is_unavailable_when_nothing_listens() {
         let dir = tempfile::tempdir().unwrap();
         let mut client = TicketClient::new(dir.path().join("missing.sock"));
-        assert_eq!(client.deliver(1000), TicketDelivery::Unavailable);
+        assert_eq!(client.deliver(1000, None), TicketDelivery::Unavailable);
     }
 
     #[test]
@@ -282,14 +287,25 @@ mod tests {
         let path = dir.path().join("keyd.sock");
         let first = TestKeyd::start(&path, 7);
         let mut client = TicketClient::new(&path);
-        assert_eq!(client.deliver(1000), TicketDelivery::Delivered);
-        assert_eq!(client.deliver(1000), TicketDelivery::Delivered);
+        assert_eq!(client.deliver(1000, None), TicketDelivery::Delivered);
+        assert_eq!(client.deliver(1000, None), TicketDelivery::Delivered);
         assert_eq!(first.accepted_uids.lock().unwrap().len(), 2);
         first.stop();
-        assert_eq!(client.deliver(1000), TicketDelivery::Unavailable);
+        assert_eq!(client.deliver(1000, None), TicketDelivery::Unavailable);
 
         let second = TestKeyd::start(&path, 9);
-        assert_eq!(client.deliver(1000), TicketDelivery::Delivered);
+        assert_eq!(client.deliver(1000, None), TicketDelivery::Delivered);
         assert_eq!(*second.accepted_uids.lock().unwrap(), vec![1000]);
+    }
+
+    #[test]
+    fn a_ticket_delivered_for_a_pam_challenge_still_verifies_at_keyd() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keyd.sock");
+        let keyd = TestKeyd::start(&path, 11);
+        let mut client = TicketClient::new(&path);
+        let digest = openhello_ticket::challenge_digest(b"a-pam-challenge");
+        assert_eq!(client.deliver(1000, Some(digest)), TicketDelivery::Delivered);
+        assert_eq!(*keyd.accepted_uids.lock().unwrap(), vec![1000]);
     }
 }

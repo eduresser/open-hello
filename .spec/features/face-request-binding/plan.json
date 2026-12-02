@@ -1,0 +1,203 @@
+{
+  "runId": "open-hello-face-request-binding-mx57oz74",
+  "feature": "face-request-binding",
+  "agent": "claude",
+  "mode": "sequential",
+  "parallelize": null,
+  "forcedModel": null,
+  "forcedEffort": null,
+  "generatedAt": "2026-12-01 21:31",
+  "workBranch": "spec/face-request-binding",
+  "baseDir": ".spec/features/face-request-binding",
+  "specDir": ".spec",
+  "repoName": "open-hello",
+  "logsDir": "../onp-worktrees/open-hello-face-request-binding-logs",
+  "waves": [],
+  "tracks": [],
+  "sequentialTasks": [
+    {
+      "id": "T-089",
+      "title": "PAM: face only for the requesting user's own account",
+      "model": "claude-sonnet-5",
+      "effort": "high",
+      "files": [
+        "crates/openhello-pam/src/lib.rs",
+        "crates/openhello-pam/src/session.rs",
+        "crates/openhello-cli/tests/pam_sudo.rs"
+      ],
+      "refs": [
+        "US-029",
+        "AC-096",
+        "AC-097",
+        "AC-098",
+        "AC-099"
+      ]
+    },
+    {
+      "id": "T-090",
+      "title": "PAM: locality from logind only, remote-session veto, pidfd",
+      "model": "claude-sonnet-5",
+      "effort": "high",
+      "files": [
+        "crates/openhello-pam/src/session.rs",
+        "crates/openhello-pam/src/lib.rs",
+        "crates/openhello-pam/src/debug.rs",
+        "crates/openhello-cli/tests/pam_sudo.rs"
+      ],
+      "refs": [
+        "US-030",
+        "AC-100",
+        "AC-101",
+        "AC-102",
+        "AC-104"
+      ]
+    },
+    {
+      "id": "T-091",
+      "title": "PAM: service allow list as data",
+      "model": "claude-sonnet-5",
+      "effort": "medium",
+      "files": [
+        "crates/openhello-pam/src/lib.rs",
+        "packaging/package/openhello.env",
+        "crates/openhello-cli/tests/pam_sudo.rs"
+      ],
+      "refs": [
+        "US-030",
+        "AC-103"
+      ]
+    },
+    {
+      "id": "T-092",
+      "title": "pam enable: face line after faillock, jump over the password module only",
+      "model": "claude-sonnet-5",
+      "effort": "high",
+      "files": [
+        "crates/openhello-cli/src/pam_enable.rs",
+        "crates/openhello-cli/tests/pam_enable.rs",
+        "crates/openhello-cli/tests/pam_release_stacks.rs",
+        "tests/fixtures/pam-stacks/README.md"
+      ],
+      "refs": [
+        "US-031",
+        "AC-105",
+        "AC-106"
+      ]
+    },
+    {
+      "id": "T-093",
+      "title": "PAM: hand-over failure returns ignore",
+      "model": "claude-sonnet-5",
+      "effort": "medium",
+      "files": [
+        "crates/openhello-pam/src/lib.rs",
+        "crates/openhello-pam/src/challenge.rs",
+        "crates/openhello-keyd/src/token_socket.rs",
+        "crates/openhello-auth-proto/src/lib.rs",
+        "crates/openhello-keyd/tests/token_release.rs"
+      ],
+      "refs": [
+        "US-031",
+        "AC-107"
+      ]
+    },
+    {
+      "id": "T-094",
+      "title": "openhellod: caller checks on Verify, VerifyForSignIn and Identify",
+      "model": "claude-sonnet-5",
+      "effort": "medium",
+      "files": [
+        "crates/openhellod/src/dbus_service.rs",
+        "crates/openhellod/tests/dbus_service.rs",
+        "packaging/io.openhello.Biometrics1.conf",
+        "crates/openhello-cli/src/main.rs"
+      ],
+      "refs": [
+        "US-032",
+        "AC-108",
+        "AC-109"
+      ]
+    },
+    {
+      "id": "T-095",
+      "title": "openhellod: match reuse at most once in 10 s, cleared on Lock",
+      "model": "claude-sonnet-5",
+      "effort": "medium",
+      "files": [
+        "crates/openhellod/src/dbus_service.rs",
+        "crates/openhellod/tests/dbus_service.rs"
+      ],
+      "refs": [
+        "US-032",
+        "AC-110"
+      ]
+    },
+    {
+      "id": "T-096",
+      "title": "Ticket bound to the PAM challenge",
+      "model": "claude-sonnet-5",
+      "effort": "high",
+      "files": [
+        "crates/openhello-ticket/src/lib.rs",
+        "crates/openhellod/src/ticket_client.rs",
+        "crates/openhellod/src/core.rs",
+        "crates/openhellod/src/dbus_service.rs",
+        "crates/openhello-keyd/src/protector.rs",
+        "crates/openhello-keyd/src/token_socket.rs",
+        "crates/openhello-pam/src/challenge.rs",
+        "crates/openhello-keyd/tests/token_release.rs"
+      ],
+      "refs": [
+        "US-032",
+        "AC-111"
+      ]
+    },
+    {
+      "id": "T-097",
+      "title": "openhellod: per-uid attempt budget across requests",
+      "model": "claude-sonnet-5",
+      "effort": "medium",
+      "files": [
+        "crates/openhellod/src/core.rs",
+        "crates/openhellod/tests/dbus_service.rs"
+      ],
+      "refs": [
+        "US-032",
+        "AC-112"
+      ]
+    },
+    {
+      "id": "T-098",
+      "title": "PAM: no aborts, no code after unload",
+      "model": "claude-sonnet-5",
+      "effort": "high",
+      "files": [
+        "crates/openhello-pam/src/lib.rs",
+        "crates/openhello-pam/Cargo.toml",
+        "crates/openhello-cli/tests/pam_sudo.rs"
+      ],
+      "refs": [
+        "US-033",
+        "AC-113",
+        "AC-114",
+        "AC-115"
+      ]
+    },
+    {
+      "id": "T-099",
+      "title": "README: same-user limitation",
+      "model": "claude-sonnet-5",
+      "effort": "low",
+      "files": [
+        "README.md",
+        "crates/openhello-cli/tests/packaging.rs"
+      ],
+      "refs": [
+        "US-034",
+        "AC-116"
+      ]
+    }
+  ],
+  "doneTasks": [],
+  "warnings": []
+}

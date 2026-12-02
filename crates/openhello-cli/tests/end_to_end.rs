@@ -161,21 +161,59 @@ fn run_on(client: &mut DbusClient, command: Command) -> (Outcome, String) {
     (outcome, String::from_utf8(out).unwrap())
 }
 
+fn my_uid() -> u32 {
+    std::fs::metadata("/proc/self").map(|m| std::os::unix::fs::MetadataExt::uid(&m)).unwrap()
+}
+
 #[test]
-fn cli_enrolls_verifies_identifies_and_purges_through_the_real_dbus_interface() {
+fn cli_enrolls_verifies_and_purges_through_the_real_dbus_interface() {
     let bus = PrivateBus::start();
     serve(&bus);
     let mut client = DbusClient::on_address(&bus.address).unwrap();
     let mut run = |command| run_on(&mut client, command);
+    let uid = my_uid();
 
-    let (outcome, output) = run(Command::Enroll { uid: 1000 });
+    let (outcome, output) = run(Command::Enroll { uid });
     assert_eq!(outcome, Outcome::Success, "{output}");
-    assert!(output.contains("enrolled uid 1000"));
-    assert_eq!(run(Command::Verify { uid: 1000 }).0, Outcome::Success);
-    assert_eq!(run(Command::Verify { uid: 2000 }).0, Outcome::Rejected);
-    assert_eq!(run(Command::Identify).1.trim(), "identified uid 1000");
-    assert_eq!(run(Command::Purge { uid: 1000 }).0, Outcome::Success);
-    assert_eq!(run(Command::Identify).0, Outcome::Rejected);
+    assert!(output.contains(&format!("enrolled uid {uid}")));
+    assert_eq!(run(Command::Verify { uid }).0, Outcome::Success);
+    assert_eq!(run(Command::Purge { uid }).0, Outcome::Success);
+    assert_eq!(run(Command::Verify { uid }).0, Outcome::Rejected);
+}
+
+// @spec:AC-108
+#[test]
+fn cli_reports_a_cross_uid_verify_refusal_as_a_root_hint_not_a_raw_dbus_error() {
+    let bus = PrivateBus::start();
+    serve(&bus);
+    let mut client = DbusClient::on_address(&bus.address).unwrap();
+    let other_uid = my_uid() + 1;
+
+    let (outcome, _) = run_on(&mut client, Command::Verify { uid: other_uid });
+    match outcome {
+        Outcome::Failed(message) => {
+            assert!(message.contains("only check your own face"), "{message}");
+            assert!(!message.contains("AuthFailed"), "{message}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+// @spec:AC-109
+#[test]
+fn cli_reports_identify_as_needing_sudo_not_a_raw_dbus_error() {
+    let bus = PrivateBus::start();
+    serve(&bus);
+    let mut client = DbusClient::on_address(&bus.address).unwrap();
+
+    let (outcome, _) = run_on(&mut client, Command::Identify);
+    match outcome {
+        Outcome::Failed(message) => {
+            assert!(message.contains("sudo openhello-cli identify"), "{message}");
+            assert!(!message.contains("AuthFailed"), "{message}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
 }
 
 #[test]

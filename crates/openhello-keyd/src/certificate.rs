@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use crate::tpm::failure;
 use crate::KeydError;
 
-pub(crate) const DEFAULT_MAPFILE: &str = "/etc/openhello/pkcs11-subject-map";
+pub(crate) const DEFAULT_MAPFILE: &str = "/etc/openhello/auth/pkcs11-subject-map";
 const MAPPING_SEPARATOR: &str = " -> ";
 const MAPFILE_MODE: u32 = 0o644;
 const SECP256R1_SPKI_PREFIX: [u8; 26] = [
@@ -279,6 +279,13 @@ mod tests {
         assert_eq!(der_integer(&[0, 0, 0x7f]), [2, 1, 0x7f]);
         assert_eq!(der_integer(&[0x80, 1]), [2, 3, 0, 0x80, 1]);
         assert_eq!(der_integer(&[0, 0]), [2, 1, 0]);
+    }
+
+    #[test]
+    // @spec:AC-126
+    fn the_default_mapfile_lives_under_the_auth_directory() {
+        assert_eq!(DEFAULT_MAPFILE, "/etc/openhello/auth/pkcs11-subject-map");
+        assert!(DEFAULT_MAPFILE.starts_with(crate::auth_keys::DEFAULT_AUTH_DIR));
     }
 
     #[test]

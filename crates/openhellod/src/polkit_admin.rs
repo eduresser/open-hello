@@ -5,6 +5,9 @@ use std::path::PathBuf;
 
 use crate::sudo_policy::user_name;
 
+const RULE_PREFIX: &str = "49-openhello-uid";
+const RULE_SUFFIX: &str = ".rules";
+
 const SYSTEM_RULES_DIR: &str = "/etc/polkit-1/rules.d";
 
 pub struct PolkitAdminStore {
@@ -22,7 +25,7 @@ impl PolkitAdminStore {
 
     // 49 sorts before the distros' 50-default.rules, and the first admin rule that answers wins.
     fn rule(&self, uid: u32) -> PathBuf {
-        self.rules_dir.join(format!("49-openhello-uid{uid}.rules"))
+        self.rules_dir.join(format!("{RULE_PREFIX}{uid}{RULE_SUFFIX}"))
     }
 
     pub fn is_own(&self, uid: u32) -> bool {
@@ -45,7 +48,7 @@ impl PolkitAdminStore {
             .create_new(true)
             .mode(0o644)
             .open(&staged)
-            .and_then(|mut file| file.write_all(admin_rule(&user, keep_root).as_bytes()).and_then(|()| file.sync_all()))
+            .and_then(|mut file| file.write_all(admin_rule(&user, uid, keep_root).as_bytes()).and_then(|()| file.sync_all()))
             .and_then(|()| fs::rename(&staged, self.rule(uid)));
         written.map_err(|e| {
             let _ = fs::remove_file(&staged);
@@ -60,12 +63,30 @@ impl PolkitAdminStore {
             Err(error) => Err(format!("cannot remove {}: {error}", self.rule(uid).display())),
         }
     }
+
+    pub fn prune_stale(&self) -> Vec<u32> {
+        let Ok(entries) = fs::read_dir(&self.rules_dir) else {
+            return Vec::new();
+        };
+        let mut pruned = Vec::new();
+        for entry in entries.flatten() {
+            let Some(uid) = rule_uid(&entry.file_name().to_string_lossy()) else { continue };
+            if user_name(uid).is_none() && fs::remove_file(entry.path()).is_ok() {
+                pruned.push(uid);
+            }
+        }
+        pruned
+    }
 }
 
-pub fn admin_rule(user: &str, keep_root: bool) -> String {
+fn rule_uid(file_name: &str) -> Option<u32> {
+    file_name.strip_prefix(RULE_PREFIX)?.strip_suffix(RULE_SUFFIX)?.parse().ok()
+}
+
+pub fn admin_rule(user: &str, uid: u32, keep_root: bool) -> String {
     let root = if keep_root { ", \"unix-user:0\"" } else { "" };
     format!(
-        "polkit.addAdminRule(function(action, subject) {{\n    if (subject.user == \"{user}\") {{\n        return [\"unix-user:{user}\"{root}];\n    }}\n}});\n"
+        "polkit.addAdminRule(function(action, subject) {{\n    if (subject.user == \"{user}\" && polkit.spawn([\"id\", \"-u\", \"{user}\"]).trim() == \"{uid}\") {{\n        return [\"unix-user:{user}\"{root}];\n    }}\n}});\n"
     )
 }
 

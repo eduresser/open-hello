@@ -4,6 +4,7 @@ use std::ffi::CString;
 pub enum Reason {
     Remote,
     NotLocal,
+    RemoteSessionOpen,
     ServiceDenied,
     NoUser,
     NoCredentialFile,
@@ -17,13 +18,16 @@ pub enum Reason {
     AlreadyDecided,
     Success,
     Released,
+    ReleaseWithheld,
+    ReleaseFailed,
 }
 
 impl Reason {
     #[cfg(test)]
-    pub const ALL: [Reason; 15] = [
+    pub const ALL: [Reason; 18] = [
         Reason::Remote,
         Reason::NotLocal,
+        Reason::RemoteSessionOpen,
         Reason::ServiceDenied,
         Reason::NoUser,
         Reason::NoCredentialFile,
@@ -37,12 +41,15 @@ impl Reason {
         Reason::AlreadyDecided,
         Reason::Success,
         Reason::Released,
+        Reason::ReleaseWithheld,
+        Reason::ReleaseFailed,
     ];
 
     pub fn code(self) -> &'static str {
         match self {
             Reason::Remote => "remote",
             Reason::NotLocal => "not-local",
+            Reason::RemoteSessionOpen => "remote-session-open",
             Reason::ServiceDenied => "service-denied",
             Reason::NoUser => "no-user",
             Reason::NoCredentialFile => "no-credential-file",
@@ -56,6 +63,8 @@ impl Reason {
             Reason::AlreadyDecided => "already-decided",
             Reason::Success => "success",
             Reason::Released => "released",
+            Reason::ReleaseWithheld => "release-withheld",
+            Reason::ReleaseFailed => "release-failed",
         }
     }
 }

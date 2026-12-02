@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use openhello_ticket::{Ticket, TicketKey, Verifier, DEFAULT_TTL_MS, KEY_LEN};
+use openhello_ticket::{Ticket, TicketKey, Verifier, CHALLENGE_DIGEST_LEN, DEFAULT_TTL_MS, KEY_LEN};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::logging::{log, Level, Value};
@@ -111,6 +111,7 @@ impl Kind {
 pub(crate) struct Grant {
     secret: Secret,
     created: Instant,
+    challenge: Option<[u8; CHALLENGE_DIGEST_LEN]>,
 }
 
 // Weakest point (ASM-008): the biometric Protector has no authValue, so root in keyd can unseal K without a face match; only the 5 s single-use ticket and the match FAR bound it.
@@ -364,7 +365,7 @@ impl Protectors {
         Ok(())
     }
 
-    pub(crate) fn store_grant(&self, uid: u32, secret: Secret) {
+    pub(crate) fn store_grant(&self, uid: u32, secret: Secret, challenge: Option<[u8; CHALLENGE_DIGEST_LEN]>) {
         self.grants
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -373,6 +374,7 @@ impl Protectors {
                 Grant {
                     secret,
                     created: Instant::now(),
+                    challenge,
                 },
             );
     }
@@ -386,10 +388,22 @@ impl Protectors {
         (grant.created.elapsed() < GRANT_TTL).then_some(grant.secret)
     }
 
+    /// AC-111: a grant minted for one PAM challenge must refuse to sign a different one. A grant
+    /// with no bound challenge (plain Verify/Identify, no PAM request involved) is unaffected.
+    pub fn take_grant_for_challenge(&self, uid: u32, challenge: &[u8; CHALLENGE_DIGEST_LEN]) -> Option<Secret> {
+        let mut grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
+        let fresh = grants.get(&uid).filter(|g| g.created.elapsed() < GRANT_TTL)?;
+        match &fresh.challenge {
+            Some(bound) if bound != challenge => None,
+            _ => grants.remove(&uid).map(|g| g.secret),
+        }
+    }
+
     pub(crate) fn unlock_for_socket(&self, ticket: &[u8]) -> Result<(), KeydError> {
-        let uid = Ticket::decode(ticket).map_err(KeydError::Ticket)?.uid();
+        let decoded = Ticket::decode(ticket).map_err(KeydError::Ticket)?;
+        let uid = decoded.uid();
         let secret = self.unlock_with_ticket(uid, ticket)?;
-        self.store_grant(uid, secret);
+        self.store_grant(uid, secret, decoded.challenge_digest().copied());
         Ok(())
     }
 

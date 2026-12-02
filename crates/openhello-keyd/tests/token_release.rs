@@ -16,7 +16,7 @@ use openhello_keyd::{
     OP_TOKEN_AUTH, OP_TOKEN_AUTH_RELEASE, OP_TOKEN_SEAL_SECRET, STATUS_ACCEPTED, TOKEN_OK,
     TOKEN_REFUSED,
 };
-use openhello_ticket::Issuer;
+use openhello_ticket::{challenge_digest, Issuer};
 use p256::ecdsa::signature::hazmat::PrehashVerifier;
 use p256::ecdsa::{Signature, VerifyingKey};
 use support::{rig, Rig, TokenClient};
@@ -89,6 +89,19 @@ fn served(rig: &Rig) -> Served {
 
 impl Served {
     fn grant(&self, ticket_uid: u32) {
+        self.grant_bytes(Issuer::new(self.protectors.ticket_key()).issue(ticket_uid).unwrap().encode().to_vec());
+    }
+
+    fn grant_for_challenge(&self, ticket_uid: u32, challenge: &[u8; CHALLENGE_LEN]) {
+        let ticket = Issuer::new(self.protectors.ticket_key())
+            .issue_for_challenge(ticket_uid, challenge_digest(challenge))
+            .unwrap()
+            .encode()
+            .to_vec();
+        self.grant_bytes(ticket);
+    }
+
+    fn grant_bytes(&self, ticket: Vec<u8>) {
         let socket = TicketSocket::bind(
             self.protectors.clone(),
             TicketSocketConfig {
@@ -98,10 +111,6 @@ impl Served {
             },
         )
         .unwrap();
-        let ticket = Issuer::new(self.protectors.ticket_key())
-            .issue(ticket_uid)
-            .unwrap()
-            .encode();
         let mut stream = UnixStream::connect(socket.path()).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
@@ -129,10 +138,14 @@ impl Served {
     }
 
     fn release_on(&self, client: &mut TokenClient) -> (u8, Vec<u8>) {
+        self.release_on_with_challenge(client, &CHALLENGE)
+    }
+
+    fn release_on_with_challenge(&self, client: &mut TokenClient, challenge: &[u8; CHALLENGE_LEN]) -> (u8, Vec<u8>) {
         client
             .send(
                 OP_TOKEN_AUTH_RELEASE,
-                &request_payload(SERVICE, &CHALLENGE).unwrap(),
+                &request_payload(SERVICE, challenge).unwrap(),
             )
             .expect("keyd answers")
     }
@@ -145,7 +158,7 @@ impl Served {
         self.grant(uid());
         let (status, body) = self.release(true);
         assert_eq!(status, TOKEN_OK);
-        let (_, secret) = split_release_reply(&body).unwrap();
+        let (_, _, secret) = split_release_reply(&body).unwrap();
         secret.to_vec()
     }
 }
@@ -220,9 +233,10 @@ fn the_secret_is_released_once_and_only_against_a_fresh_ticket_for_that_user() {
     let mut client = served.client(true);
     let (status, body) = served.release_on(&mut client);
     assert_eq!(status, TOKEN_OK);
-    let (signature, secret) = split_release_reply(&body).unwrap();
+    let (signature, state, secret) = split_release_reply(&body).unwrap();
     assert_eq!(signature.len(), SIGNATURE_LEN);
     assert!(verifies(&rig, signature));
+    assert_eq!(state, openhello_auth_proto::RELEASE_SECRET);
     assert_eq!(secret, PASSWORD.as_bytes());
 
     assert_eq!(
@@ -245,6 +259,50 @@ fn the_secret_is_released_once_and_only_against_a_fresh_ticket_for_that_user() {
             .unwrap(),
         (TOKEN_REFUSED, Vec::new()),
         "nor can plain AUTH reuse it"
+    );
+}
+
+// @spec:AC-111
+#[test]
+fn a_ticket_bound_to_one_challenge_refuses_to_sign_a_different_one() {
+    let rig = rig();
+    let served = served(&rig);
+    assert_eq!(served.seal(true, uid(), PASSWORD.as_bytes()), TOKEN_OK);
+
+    served.grant_for_challenge(uid(), &CHALLENGE);
+    let other_challenge = [0x11u8; CHALLENGE_LEN];
+    let mut client = served.client(true);
+    assert_eq!(
+        served.release_on_with_challenge(&mut client, &other_challenge),
+        (TOKEN_REFUSED, Vec::new()),
+        "a match bound to one PAM challenge must not sign a different one"
+    );
+
+    let (status, body) = served.release_on(&mut client);
+    assert_eq!(
+        status, TOKEN_OK,
+        "the same grant still signs the challenge it was actually minted for"
+    );
+    let (signature, state, secret) = split_release_reply(&body).unwrap();
+    assert!(verifies(&rig, signature));
+    assert_eq!(state, openhello_auth_proto::RELEASE_SECRET);
+    assert_eq!(secret, PASSWORD.as_bytes());
+}
+
+// @spec:AC-111
+#[test]
+fn a_grant_with_no_bound_challenge_still_signs_any_challenge_as_before() {
+    let rig = rig();
+    let served = served(&rig);
+    assert_eq!(served.seal(true, uid(), PASSWORD.as_bytes()), TOKEN_OK);
+
+    served.grant(uid());
+    let unrelated_challenge = [0x22u8; CHALLENGE_LEN];
+    let mut client = served.client(true);
+    let (status, _) = served.release_on_with_challenge(&mut client, &unrelated_challenge);
+    assert_eq!(
+        status, TOKEN_OK,
+        "a grant from a plain Verify/Identify call (no PAM request) is unaffected by AC-111"
     );
 }
 
@@ -313,7 +371,7 @@ fn the_password_never_reaches_non_root_replies_logs_or_the_store() {
     served.grant(uid());
     let (status, body) = served.release_on(&mut outsider);
     assert_eq!(status, TOKEN_OK);
-    assert_eq!(split_release_reply(&body).unwrap().1, b"");
+    assert_eq!(split_release_reply(&body).unwrap().2, b"");
     assert_eq!(served.released_with_fresh_grant(), PASSWORD.as_bytes());
     assert_eq!(
         served.seal(true, OTHER_UID, PASSWORD.as_bytes()),
@@ -343,13 +401,49 @@ fn a_changed_shadow_entry_withholds_and_discards_the_secret() {
     served.grant(uid());
     let (status, body) = served.release(true);
     assert_eq!(status, TOKEN_OK, "the face still signs in alone");
-    let (signature, secret) = split_release_reply(&body).unwrap();
+    let (signature, state, secret) = split_release_reply(&body).unwrap();
     assert!(verifies(&rig, signature));
+    assert_eq!(
+        state,
+        openhello_auth_proto::RELEASE_NONE,
+        "a stale password is discarded, not withheld: the face still signs in alone (AC-080)"
+    );
     assert!(secret.is_empty());
     assert!(!secret_dir(&rig).exists(), "the stale secret is gone");
 
     std::fs::write(shadow_path(&rig), shadow_line("saltsalt")).unwrap();
     assert_eq!(served.released_with_fresh_grant(), b"");
+}
+
+// @spec:AC-107
+#[test]
+fn a_damaged_secret_is_withheld_distinctly_from_no_secret_ever_being_held() {
+    let rig = rig();
+    let served = served(&rig);
+    assert_eq!(served.seal(true, uid(), PASSWORD.as_bytes()), TOKEN_OK);
+    let secret_file = secret_dir(&rig).join("secret.bin");
+    let mut stored = std::fs::read(&secret_file).unwrap();
+    stored[0] ^= 0xff;
+    std::fs::write(&secret_file, &stored).unwrap();
+
+    let lines = Arc::new(Lines::default());
+    logging::configure(Level::Trace, lines.clone());
+
+    served.grant(uid());
+    let (status, body) = served.release(true);
+    assert_eq!(status, TOKEN_OK, "the face match itself still succeeds");
+    let (signature, state, secret) = split_release_reply(&body).unwrap();
+    assert!(verifies(&rig, signature));
+    assert_eq!(
+        state,
+        openhello_auth_proto::RELEASE_WITHHELD,
+        "a damaged secret must be distinguishable from no secret ever being held"
+    );
+    assert!(secret.is_empty());
+
+    logging::set_level(Level::Info);
+    let logged = lines.0.lock().unwrap().join("\n");
+    assert!(logged.contains("token-release-withheld"));
 }
 
 #[test]
@@ -368,7 +462,13 @@ fn a_non_root_peer_gets_the_same_reply_shape_with_or_without_a_secret() {
     assert_eq!(served.seal(true, uid(), PASSWORD.as_bytes()), TOKEN_OK);
     let with = shape(&served);
 
-    assert_eq!(without, (SIGNATURE_LEN + 2, vec![0, 0]));
+    assert_eq!(
+        without,
+        (
+            SIGNATURE_LEN + 1 + 2,
+            [vec![openhello_auth_proto::RELEASE_NONE], vec![0, 0]].concat()
+        )
+    );
     assert_eq!(with, without);
     assert_eq!(served.released_with_fresh_grant(), PASSWORD.as_bytes());
 }

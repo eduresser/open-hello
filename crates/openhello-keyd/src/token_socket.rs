@@ -571,28 +571,24 @@ impl Connection<'_> {
 
     fn auth_release(&mut self, uid: u32, payload: &[u8]) -> Reply {
         let signature = self.signed_challenge(uid, payload)?;
-        let secret = if self.peer == ROOT_UID {
+        let (state, secret) = if self.peer == ROOT_UID {
             self.release_secret(uid)
         } else {
-            None
+            (openhello_auth_proto::RELEASE_NONE, None)
         };
         let secret = secret.as_ref().map_or(&b""[..], |s| s.as_bytes());
-        let len = u16::try_from(secret.len()).map_err(|_| TOKEN_FAILED)?;
-        let mut reply = Vec::with_capacity(signature.len() + 2 + secret.len());
-        reply.extend_from_slice(&signature);
-        reply.extend_from_slice(&len.to_be_bytes());
-        reply.extend_from_slice(secret);
-        Ok(reply)
+        openhello_auth_proto::build_release_reply(&signature, state, secret).ok_or(TOKEN_FAILED)
     }
 
-    fn release_secret(&self, uid: u32) -> Option<Zeroizing<String>> {
+    fn release_secret(&self, uid: u32) -> (u8, Option<Zeroizing<String>>) {
         let secrets = self.protectors.login_secrets();
         let released = secrets.shadow_entry(uid).and_then(|entry| match entry {
             Some(entry) => secrets.release(uid, &entry),
             None => Ok(None),
         });
         match released {
-            Ok(secret) => secret,
+            Ok(Some(secret)) => (openhello_auth_proto::RELEASE_SECRET, Some(secret)),
+            Ok(None) => (openhello_auth_proto::RELEASE_NONE, None),
             Err(error) => {
                 log(
                     Level::Warn,
@@ -602,7 +598,7 @@ impl Connection<'_> {
                         ("reason", Value::Label(release_reason(&error))),
                     ],
                 );
-                None
+                (openhello_auth_proto::RELEASE_WITHHELD, None)
             }
         }
     }
@@ -646,13 +642,14 @@ impl Connection<'_> {
             return Err(self.violation("auth refused on this connection"));
         }
         self.auths += 1;
-        let Some(secret) = self.protectors.take_grant(uid) else {
+        let digest = openhello_ticket::challenge_digest(&challenge);
+        let Some(secret) = self.protectors.take_grant_for_challenge(uid, &digest) else {
             log(
                 Level::Warn,
                 "token-auth-refused",
                 &[
                     ("uid", Value::Uid(uid)),
-                    ("reason", Value::Label("no grant")),
+                    ("reason", Value::Label("no grant for this challenge")),
                 ],
             );
             return Err(TOKEN_REFUSED);

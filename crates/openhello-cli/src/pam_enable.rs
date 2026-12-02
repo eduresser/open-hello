@@ -204,10 +204,11 @@ fn first_token(line: &str) -> Option<&str> {
 }
 
 fn is_our_line(line: &str) -> bool {
-    let mut tokens = line.split_whitespace();
-    tokens.next() == Some("auth")
-        && tokens.next() == Some("sufficient")
-        && tokens.next() == Some(MODULE)
+    let Some((control, rest)) = control_and_rest(line) else {
+        return false;
+    };
+    rest.split_whitespace().next() == Some(MODULE)
+        && (control == "sufficient" || control.starts_with("[success="))
 }
 
 fn is_capture_line(line: &str) -> bool {
@@ -250,6 +251,108 @@ fn insert_before(content: &str, line: &str, anchors: &[&str]) -> String {
         result.push('\n');
     }
     result
+}
+
+const PASSWORD_MODULES: &[&str] = &["pam_unix.so", "pam_unix2.so", "pam_sss.so"];
+
+enum SuccessAction {
+    Continue,
+    End,
+    Skip(usize),
+}
+
+fn control_and_rest(line: &str) -> Option<(&str, &str)> {
+    let after_marker = line
+        .trim_start()
+        .strip_prefix("-auth")
+        .or_else(|| line.trim_start().strip_prefix("auth"))?
+        .trim_start();
+    if let Some(bracketed) = after_marker.strip_prefix('[') {
+        let end = bracketed.find(']')?;
+        Some((&after_marker[..end + 2], after_marker[end + 2..].trim_start()))
+    } else {
+        let end = after_marker.find(char::is_whitespace).unwrap_or(after_marker.len());
+        Some((&after_marker[..end], after_marker[end..].trim_start()))
+    }
+}
+
+fn auth_module_name(line: &str) -> Option<&str> {
+    control_and_rest(line).and_then(|(_, rest)| rest.split_whitespace().next())
+}
+
+fn success_action(control: &str) -> SuccessAction {
+    if control == "sufficient" {
+        return SuccessAction::End;
+    }
+    let Some(inner) = control.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+        return SuccessAction::Continue;
+    };
+    match inner.split_whitespace().find_map(|kv| kv.strip_prefix("success=")) {
+        Some("done") => SuccessAction::End,
+        Some(n) => n.parse().map(SuccessAction::Skip).unwrap_or(SuccessAction::Continue),
+        None => SuccessAction::Continue,
+    }
+}
+
+// Insertion point sits right before this line, so any earlier line (faillock preauth, ...) still runs first.
+fn password_module_plan(content: &str) -> Option<(usize, usize)> {
+    let lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let auth_indices: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| matches!(first_token(l), Some("auth" | "-auth")))
+        .map(|(i, _)| i)
+        .collect();
+    let pos = auth_indices
+        .iter()
+        .position(|&i| auth_module_name(lines[i]).is_some_and(|m| PASSWORD_MODULES.contains(&m)))?;
+    let line_index = auth_indices[pos];
+    let (control, _) = control_and_rest(lines[line_index])?;
+    let remaining_after = auth_indices.len() - pos - 1;
+    let extra = match success_action(control) {
+        SuccessAction::Continue => 0,
+        SuccessAction::End => remaining_after,
+        SuccessAction::Skip(n) => n,
+    };
+    Some((line_index, 1 + extra))
+}
+
+fn insert_at(content: &str, at: usize, line: &str) -> String {
+    let lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let mut result = String::with_capacity(content.len() + line.len() + 2);
+    for (index, existing) in lines.iter().enumerate() {
+        if index == at {
+            result.push_str(line);
+            result.push('\n');
+        }
+        result.push_str(existing);
+    }
+    if at >= lines.len() {
+        if !result.is_empty() && !result.ends_with('\n') {
+            result.push('\n');
+        }
+        result.push_str(line);
+        result.push('\n');
+    }
+    result
+}
+
+// N lands a face success exactly where the password module's own success would, so it never
+// skips a second factor placed after it. No recognized password module: fall back to the top.
+fn insert_our_line(content: &str, module_args: &[String]) -> String {
+    match password_module_plan(content) {
+        Some((at, jump)) => {
+            let line = with_args(format!("auth [success={jump} default=ignore] {MODULE}"), module_args);
+            insert_at(content, at, &line)
+        }
+        None => insert_before(content, &our_line(module_args), &["auth", "-auth"]),
+    }
+}
+
+fn our_line_args(line: &str) -> Vec<String> {
+    control_and_rest(line)
+        .map(|(_, rest)| rest.split_whitespace().skip(1).map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 // Appending after the last auth line keeps every `[success=N]` jump count of the stack valid.
@@ -572,7 +675,7 @@ fn enable_stack(
     }
     let mut updated = content;
     if !first {
-        updated = insert_before(&updated, &our_line(module_args), &["auth", "-auth"]);
+        updated = insert_our_line(&updated, module_args);
     }
     if !capture {
         updated = insert_after_last_auth(&updated, &capture_line(module_args));
@@ -604,17 +707,25 @@ fn upgrade_stack(dirs: &Dirs, name: &str, say: &mut dyn FnMut(String)) -> Result
         say(format!("{name}: not enabled, left alone"));
         return Ok(());
     };
-    if content.lines().any(is_capture_line) {
-        say(format!("{name}: capture line already present"));
-        return Ok(());
+    let args = our_line_args(first);
+    let (without_main, _) = remove_lines(&content, is_our_line);
+    let repositioned = insert_our_line(&without_main, &args);
+    let moved = repositioned != content;
+    if moved {
+        say(format!(
+            "{name}: moved the face line after the pre-checks, jumping over only the password module"
+        ));
     }
-    let args: Vec<String> = first.split_whitespace().skip(3).map(str::to_string).collect();
-    rewrite(
-        &path,
-        name,
-        &insert_after_last_auth(&content, &capture_line(&args)),
-    )?;
-    say(format!("{name}: added the capture line in {}", path.display()));
+    let mut updated = repositioned;
+    if !updated.lines().any(is_capture_line) {
+        updated = insert_after_last_auth(&updated, &capture_line(&args));
+        say(format!("{name}: added the capture line in {}", path.display()));
+    } else if !moved {
+        say(format!("{name}: capture line already present"));
+    }
+    if updated != content {
+        rewrite(&path, name, &updated)?;
+    }
     Ok(())
 }
 

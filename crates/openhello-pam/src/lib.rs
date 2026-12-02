@@ -50,15 +50,23 @@ fn interrupted() -> bool {
     INTERRUPTION.load(Ordering::SeqCst) != 0
 }
 
+static SIGNAL_GUARD_LOCK: Mutex<()> = Mutex::new(());
+
 struct SignalGuard {
     previous: Vec<(c_int, libc::sigaction)>,
     mask: libc::sigset_t,
     interrupt_was_blocked: bool,
     interrupt_prior: &'static str,
+    _serialized: std::sync::MutexGuard<'static, ()>,
 }
 
 impl SignalGuard {
+    // sigaction/pthread_sigmask are process-wide in POSIX: this lock is what makes
+    // "scoped per transaction" true when a host runs two PAM transactions concurrently.
     fn engage() -> Self {
+        let _serialized = SIGNAL_GUARD_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         INTERRUPTION.store(0, Ordering::SeqCst);
         let (mask, interrupt_was_blocked) = unsafe { unblock_handled_signals() };
         let previous: Vec<(c_int, libc::sigaction)> = HANDLED_SIGNALS
@@ -82,6 +90,7 @@ impl SignalGuard {
             mask,
             interrupt_was_blocked,
             interrupt_prior,
+            _serialized,
         }
     }
 
@@ -129,20 +138,29 @@ const OBJECT_PATH: &str = "/io/openhello/Biometrics1";
 const ALREADY_DECIDED: &str = "io.openhello.Error.AlreadyDecided";
 const DEFAULT_AUTH_DIR: &str = "/etc/openhello/auth";
 const ROOT_UID: u32 = 0;
-const DENIED_SERVICES: [&str; 13] = [
-    "login",
-    "su",
-    "su-l",
-    "sshd",
-    "cron",
-    "crond",
-    "atd",
-    "passwd",
-    "chsh",
-    "chfn",
-    "runuser",
-    "runuser-l",
-    "other",
+const DEFAULT_ALLOWED_SERVICES: [&str; 22] = [
+    "sudo",
+    "sudo-i",
+    "polkit-1",
+    "kde",
+    "kscreensaver",
+    "gdm-password",
+    "sddm",
+    "plasmalogin",
+    "lightdm",
+    "greetd",
+    "ly",
+    "lxdm",
+    "cosmic-greeter",
+    "gtklock",
+    "waylock",
+    "xscreensaver",
+    "cinnamon-screensaver",
+    "mate-screensaver",
+    "xfce4-screensaver",
+    "swaylock",
+    "hyprlock",
+    "i3lock",
 ];
 
 extern "C" {
@@ -163,6 +181,30 @@ extern "C" {
     ) -> c_int;
 }
 
+static MODULE_PINNED: std::sync::Once = std::sync::Once::new();
+
+// Leaks the module's own mapping on purpose (RTLD_NODELETE): a worker thread still
+// running when dlclose would otherwise unmap us must not jump into freed memory.
+unsafe fn pin_module_resident() {
+    MODULE_PINNED.call_once(|| {
+        let anchor = pin_module_resident as *const () as *const c_void;
+        let mut info: libc::Dl_info = std::mem::zeroed();
+        if libc::dladdr(anchor, &mut info) != 0 && !info.dli_fname.is_null() {
+            libc::dlopen(info.dli_fname, libc::RTLD_NOW | libc::RTLD_NODELETE);
+        }
+    });
+}
+
+unsafe fn panic_fallback(pamh: *mut c_void) -> c_int {
+    let service = item_text(pamh, PAM_SERVICE).unwrap_or_default();
+    debug::syslog(&format!("reason=internal-panic service={service}"));
+    PAM_IGNORE
+}
+
+fn catch_panic(f: impl FnOnce() -> c_int, fallback: impl FnOnce() -> c_int) -> c_int {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| fallback())
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn pam_sm_authenticate(
     pamh: *mut c_void,
@@ -170,6 +212,14 @@ pub unsafe extern "C" fn pam_sm_authenticate(
     argc: c_int,
     argv: *const *const c_char,
 ) -> c_int {
+    catch_panic(
+        || authenticate_entry(pamh, argc, argv),
+        || panic_fallback(pamh),
+    )
+}
+
+unsafe fn authenticate_entry(pamh: *mut c_void, argc: c_int, argv: *const *const c_char) -> c_int {
+    pin_module_resident();
     let args = arguments(argc, argv);
     forget_captured(pamh);
     if args.iter().any(|a| a == CAPTURE_ARG) {
@@ -223,15 +273,16 @@ unsafe fn eligible(
 }
 
 unsafe fn local_target(pamh: *mut c_void, args: &[String]) -> Result<(u32, String), Exit> {
-    local_session_allowed(pamh).map_err(|reason| {
-        let text = with_probes(pamh, session::describe);
-        debug::report_text(args.iter().any(|a| a == "debug"), &debug::syslog, &text);
-        ignore(reason)
-    })?;
     let user = item_text(pamh, PAM_USER)
         .filter(|u| !u.is_empty())
         .ok_or(ignore(Reason::NoUser))?;
     let uid = uid_of(&user).ok_or(ignore(Reason::NoUser))?;
+    let settings = module_settings(args).map_err(|_| ignore(Reason::KeydUnavailable))?;
+    local_session_allowed(pamh, uid, &settings).map_err(|reason| {
+        let text = with_probes(pamh, session::describe);
+        debug::report_text(args.iter().any(|a| a == "debug"), &debug::syslog, &text);
+        ignore(reason)
+    })?;
     let service = item_text(pamh, PAM_SERVICE).unwrap_or_default();
     if !openhello_auth_proto::valid_service(&service) {
         return Err(ignore(Reason::ServiceDenied));
@@ -239,7 +290,16 @@ unsafe fn local_target(pamh: *mut c_void, args: &[String]) -> Result<(u32, Strin
     if uid == ROOT_UID {
         return Err(ignore(Reason::NoCredentialFile));
     }
+    if !session::same_account(requester_uid(), uid) {
+        return Err(ignore(Reason::NotLocal));
+    }
     Ok((uid, service))
+}
+
+unsafe fn requester_uid() -> Option<u32> {
+    session::requester_uid(libc::getuid(), libc::geteuid(), || {
+        session::socket_peer_uid(libc::STDIN_FILENO)
+    })
 }
 
 fn module_settings(args: &[String]) -> Result<Settings, ()> {
@@ -288,9 +348,11 @@ unsafe fn authenticate(pamh: *mut c_void, args: &[String]) -> Result<Exit, Exit>
         &_signals.describe(),
     );
     let challenge = challenge::random_challenge().ok_or(ignore(Reason::KeydUnavailable))?;
+    let challenge_digest = challenge::challenge_digest(&challenge);
     let remaining = || BUDGET.saturating_sub(started.elapsed());
     match verify_face(
         uid,
+        challenge_digest,
         settings.bus_address.clone(),
         remaining().saturating_sub(SIGN_TIMEOUT).min(VERIFY_TIMEOUT),
     ) {
@@ -310,7 +372,7 @@ unsafe fn authenticate(pamh: *mut c_void, args: &[String]) -> Result<Exit, Exit>
                 &signed.signature,
             ) =>
         {
-            Ok(hand_over(pamh, &signed.secret))
+            Ok(hand_over(pamh, signed.released))
         }
         Ok(_) => Err(refuse(Reason::SignatureInvalid)),
         Err(SignError::Refused) => Err(refuse(Reason::FaceRefused)),
@@ -319,22 +381,35 @@ unsafe fn authenticate(pamh: *mut c_void, args: &[String]) -> Result<Exit, Exit>
 }
 
 // The password module after us must verify a released password, so the face alone does not grant then.
-unsafe fn hand_over(pamh: *mut c_void, secret: &[u8]) -> Exit {
-    let Some(token) = released_token(secret) else {
-        return granted();
+// A withheld or unusable secret must not fall back to granting on the face alone either (AC-107).
+unsafe fn hand_over(pamh: *mut c_void, released: challenge::Released) -> Exit {
+    hand_over_with(released, |token| store_released_token(pamh, token))
+}
+
+fn hand_over_with(released: challenge::Released, store: impl FnOnce(&[u8]) -> bool) -> Exit {
+    let secret = match released {
+        challenge::Released::None => return granted(),
+        challenge::Released::Withheld => return ignore(Reason::ReleaseWithheld),
+        challenge::Released::Secret(secret) => secret,
     };
+    let Some(token) = released_token(&secret) else {
+        return ignore(Reason::ReleaseFailed);
+    };
+    if store(&token) {
+        ignore(Reason::Released)
+    } else {
+        ignore(Reason::ReleaseFailed)
+    }
+}
+
+unsafe fn store_released_token(pamh: *mut c_void, token: &[u8]) -> bool {
     let marked = pam_set_data(
         pamh,
         RELEASED_DATA.as_ptr(),
         (&RELEASED_MARK as *const u8).cast_mut().cast(),
         None,
     );
-    if marked != PAM_SUCCESS
-        || pam_set_item(pamh, PAM_AUTHTOK, token.as_ptr().cast()) != PAM_SUCCESS
-    {
-        return granted();
-    }
-    ignore(Reason::Released)
+    marked == PAM_SUCCESS && pam_set_item(pamh, PAM_AUTHTOK, token.as_ptr().cast()) == PAM_SUCCESS
 }
 
 struct Captured {
@@ -472,14 +547,25 @@ fn registered_key(args: &[String], uid: u32) -> Result<p256::ecdsa::VerifyingKey
     })
 }
 
+fn spawn_detached<F>(work: F) -> std::io::Result<std::thread::JoinHandle<()>>
+where
+    F: FnOnce() + Send + 'static,
+{
+    std::thread::Builder::new().spawn(work)
+}
+
+fn after_spawn<T>(spawned: std::io::Result<T>) -> Option<T> {
+    spawned.ok()
+}
+
 fn within<T: Send + 'static>(
     timeout: Duration,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
     let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    after_spawn(spawn_detached(move || {
         let _ = sender.send(work());
-    });
+    }))?;
     let deadline = Instant::now() + timeout;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -502,11 +588,16 @@ enum FaceVerdict {
     AlreadyDecided,
 }
 
-fn verify_face(uid: u32, bus_address: Option<String>, timeout: Duration) -> Option<FaceVerdict> {
+fn verify_face(
+    uid: u32,
+    challenge_digest: [u8; openhello_ticket::CHALLENGE_DIGEST_LEN],
+    bus_address: Option<String>,
+    timeout: Duration,
+) -> Option<FaceVerdict> {
     let link = SharedConnection::default();
     let worker = link.clone();
     let verdict = within(timeout, move || {
-        call_verify(uid, bus_address.as_deref(), &worker)
+        call_verify(uid, &challenge_digest, bus_address.as_deref(), &worker)
     })
     .flatten();
     if verdict.is_none() {
@@ -518,11 +609,16 @@ fn verify_face(uid: u32, bus_address: Option<String>, timeout: Duration) -> Opti
     verdict
 }
 
-fn call_verify(uid: u32, bus_address: Option<&str>, link: &SharedConnection) -> Option<FaceVerdict> {
+fn call_verify(
+    uid: u32,
+    challenge_digest: &[u8; openhello_ticket::CHALLENGE_DIGEST_LEN],
+    bus_address: Option<&str>,
+    link: &SharedConnection,
+) -> Option<FaceVerdict> {
     let connection = connect_bus(bus_address)?;
     *link.lock().ok()? = Some(connection.clone());
     let proxy = zbus::blocking::Proxy::new(&connection, BUS_NAME, OBJECT_PATH, BUS_NAME).ok()?;
-    match proxy.call::<_, _, bool>("VerifyForSignIn", &(uid,)) {
+    match proxy.call::<_, _, bool>("VerifyForSignIn", &(uid, challenge_digest.to_vec())) {
         Ok(true) => Some(FaceVerdict::Match),
         Ok(false) => Some(FaceVerdict::NoMatch),
         Err(zbus::Error::MethodError(name, _, _)) if name.as_str() == ALREADY_DECIDED => Some(FaceVerdict::AlreadyDecided),
@@ -559,14 +655,19 @@ unsafe fn with_probes<T>(pamh: *mut c_void, use_probes: impl FnOnce(&session::Pr
         session: &session::process_session,
         user: &session::process_user,
         sessions: &session::process_sessions,
+        display_manager: &session::process_display_manager,
     };
     use_probes(&probes)
 }
 
-unsafe fn local_session_allowed(pamh: *mut c_void) -> Result<(), Reason> {
-    let locality = with_probes(pamh, session::locate);
+unsafe fn local_session_allowed(pamh: *mut c_void, uid: u32, settings: &Settings) -> Result<(), Reason> {
     let service = item_text(pamh, PAM_SERVICE).unwrap_or_default();
-    permitted(locality, &service)
+    with_probes(pamh, |probes| {
+        if session::remote_session_open(probes, uid) {
+            return Err(Reason::RemoteSessionOpen);
+        }
+        permitted(session::locate(probes), &service, settings)
+    })
 }
 
 unsafe fn login_manager_helper(pamh: *mut c_void) -> bool {
@@ -579,16 +680,23 @@ unsafe fn password_left_empty(pamh: *mut c_void) -> bool {
     rc == PAM_SUCCESS && !token.is_null() && *token == 0
 }
 
-fn permitted(locality: Locality, service: &str) -> Result<(), Reason> {
+fn permitted(locality: Locality, service: &str, settings: &Settings) -> Result<(), Reason> {
     match locality {
         Locality::Remote => return Err(Reason::Remote),
         Locality::Unknown => return Err(Reason::NotLocal),
         Locality::Local => {}
     }
-    if DENIED_SERVICES.contains(&service) {
+    if !service_allowed(service, settings) {
         return Err(Reason::ServiceDenied);
     }
     Ok(())
+}
+
+fn service_allowed(service: &str, settings: &Settings) -> bool {
+    match &settings.allowed_services {
+        Some(list) => list.iter().any(|allowed| allowed == service),
+        None => DEFAULT_ALLOWED_SERVICES.contains(&service),
+    }
 }
 
 #[no_mangle]
@@ -598,6 +706,19 @@ pub unsafe extern "C" fn pam_sm_setcred(
     argc: c_int,
     argv: *const *const c_char,
 ) -> c_int {
+    catch_panic(
+        || setcred_entry(pamh, flags, argc, argv),
+        || panic_fallback(pamh),
+    )
+}
+
+unsafe fn setcred_entry(
+    pamh: *mut c_void,
+    flags: c_int,
+    argc: c_int,
+    argv: *const *const c_char,
+) -> c_int {
+    pin_module_resident();
     let args = arguments(argc, argv);
     if !args.iter().any(|a| a == CAPTURE_ARG) {
         return PAM_IGNORE;
@@ -684,9 +805,11 @@ unsafe fn wait_connected(fd: c_int, timeout: Duration) -> bool {
 
 fn bus_name_owned(address: Option<String>, timeout: Duration) -> bool {
     let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let Some(_handle) = after_spawn(spawn_detached(move || {
         let _ = sender.send(name_has_owner(address.as_deref()));
-    });
+    })) else {
+        return false;
+    };
     receiver.recv_timeout(timeout).unwrap_or(false)
 }
 
@@ -711,8 +834,8 @@ fn name_has_owner(address: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        permitted, with_default_socket, Locality, Reason, Settings, BUDGET, DEFAULT_TOKEN_SOCKET,
-        DENIED_SERVICES, SIGN_TIMEOUT, VERIFY_TIMEOUT,
+        permitted, with_default_socket, Locality, Reason, Settings, BUDGET,
+        DEFAULT_ALLOWED_SERVICES, DEFAULT_TOKEN_SOCKET, SIGN_TIMEOUT, VERIFY_TIMEOUT,
     };
     use openhello_auth_proto::{FACE_ATTEMPT_BUDGET, FACE_DECISION_BUDGET};
 
@@ -735,7 +858,7 @@ mod tests {
     fn a_configured_socket_wins_over_the_default() {
         let configured = Settings {
             token_socket: Some("/run/other.sock".into()),
-            bus_address: None,
+            ..Settings::default()
         };
         let settings = with_default_socket(Ok(configured), true).unwrap();
         assert_eq!(settings.token_socket, Some("/run/other.sock".into()));
@@ -745,25 +868,64 @@ mod tests {
 
     #[test]
     fn remote_or_headless_sessions_are_ignored_before_the_service_is_considered() {
+        let settings = Settings::default();
         for service in ["sudo", "sshd"] {
-            assert_eq!(permitted(Locality::Remote, service), Err(Reason::Remote));
-            assert_eq!(permitted(Locality::Unknown, service), Err(Reason::NotLocal));
+            assert_eq!(
+                permitted(Locality::Remote, service, &settings),
+                Err(Reason::Remote)
+            );
+            assert_eq!(
+                permitted(Locality::Unknown, service, &settings),
+                Err(Reason::NotLocal)
+            );
         }
     }
 
     // @covers:AC-028-pam-local-session
+    // @spec:AC-103
     #[test]
-    fn denylisted_services_are_ignored_and_every_other_local_service_acts() {
-        for service in DENIED_SERVICES {
+    fn only_services_on_the_default_allow_list_act_and_every_other_local_service_is_ignored() {
+        let settings = Settings::default();
+        for service in DEFAULT_ALLOWED_SERVICES {
             assert_eq!(
-                permitted(Locality::Local, service),
+                permitted(Locality::Local, service, &settings),
+                Ok(()),
+                "{service}"
+            );
+        }
+        for service in [
+            "xrdp-sesman",
+            "cups",
+            "dovecot",
+            "vsftpd",
+            "login",
+            "su",
+            "sshd",
+            "other",
+            "",
+        ] {
+            assert_eq!(
+                permitted(Locality::Local, service, &settings),
                 Err(Reason::ServiceDenied),
                 "{service}"
             );
         }
-        for service in ["sudo", "polkit-1", "openhello-interactive", "loginx", ""] {
-            assert_eq!(permitted(Locality::Local, service), Ok(()), "{service}");
-        }
+    }
+
+    #[test]
+    fn a_configured_allow_list_replaces_the_default() {
+        let settings = Settings {
+            allowed_services: Some(vec!["custom-locker".into()]),
+            ..Settings::default()
+        };
+        assert_eq!(
+            permitted(Locality::Local, "custom-locker", &settings),
+            Ok(())
+        );
+        assert_eq!(
+            permitted(Locality::Local, "sudo", &settings),
+            Err(Reason::ServiceDenied)
+        );
     }
 
     // @covers:AC-041-pam-budget
@@ -771,6 +933,29 @@ mod tests {
     fn the_module_waits_for_the_daemon_verdict_and_the_total_budget_covers_the_signature() {
         assert!(VERIFY_TIMEOUT > FACE_ATTEMPT_BUDGET + FACE_DECISION_BUDGET);
         assert!(BUDGET >= VERIFY_TIMEOUT + SIGN_TIMEOUT);
+    }
+
+    // @spec:AC-107
+    #[test]
+    fn a_withheld_secret_or_a_failed_local_hand_over_never_grants_on_the_face_alone() {
+        use super::challenge::Released;
+        use super::{hand_over_with, PAM_IGNORE, PAM_SUCCESS};
+        use zeroize::Zeroizing;
+
+        let no_secret = hand_over_with(Released::None, |_| true);
+        assert_eq!(no_secret.code, PAM_SUCCESS);
+
+        let withheld = hand_over_with(Released::Withheld, |_| true);
+        assert_eq!(withheld.code, PAM_IGNORE);
+        assert_eq!(withheld.reason, Reason::ReleaseWithheld);
+
+        let store_failed = hand_over_with(Released::Secret(Zeroizing::new(b"pwd".to_vec())), |_| false);
+        assert_eq!(store_failed.code, PAM_IGNORE);
+        assert_eq!(store_failed.reason, Reason::ReleaseFailed);
+
+        let store_succeeded = hand_over_with(Released::Secret(Zeroizing::new(b"pwd".to_vec())), |_| true);
+        assert_eq!(store_succeeded.code, PAM_IGNORE);
+        assert_eq!(store_succeeded.reason, Reason::Released);
     }
 
     #[test]
@@ -787,5 +972,88 @@ mod tests {
     fn unknown_users_have_no_uid() {
         assert!(super::uid_of("root") == Some(0));
         assert!(super::uid_of("openhello-no-such-user").is_none());
+    }
+
+    // @spec:AC-113
+    #[test]
+    fn a_thread_that_failed_to_spawn_is_treated_as_unavailable_not_a_panic() {
+        let failed: std::io::Result<()> = Err(std::io::Error::from_raw_os_error(libc::EAGAIN));
+        assert!(super::after_spawn(failed).is_none());
+        let succeeded: std::io::Result<()> = Ok(());
+        assert_eq!(super::after_spawn(succeeded), Some(()));
+    }
+
+    // @spec:AC-113
+    #[test]
+    fn within_returns_the_result_when_the_worker_finishes_in_time() {
+        let value = super::within(std::time::Duration::from_secs(1), || 42);
+        assert_eq!(value, Some(42));
+    }
+
+    // @spec:AC-113 @spec:AC-115
+    #[test]
+    fn within_gives_up_without_blocking_once_the_timeout_elapses() {
+        let value = super::within(std::time::Duration::from_millis(20), || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            42
+        });
+        assert_eq!(value, None);
+    }
+
+    // @spec:AC-114
+    #[test]
+    fn a_panic_inside_the_guarded_closure_is_caught_and_the_fallback_runs_instead_of_unwinding() {
+        let ran_fallback = std::cell::Cell::new(false);
+        let code = super::catch_panic(
+            || panic!("simulated internal panic"),
+            || {
+                ran_fallback.set(true);
+                super::PAM_IGNORE
+            },
+        );
+        assert_eq!(code, super::PAM_IGNORE);
+        assert!(ran_fallback.get());
+    }
+
+    // @spec:AC-114
+    #[test]
+    fn a_closure_that_does_not_panic_is_unaffected_by_the_guard() {
+        let code = super::catch_panic(|| super::PAM_SUCCESS, || super::PAM_IGNORE);
+        assert_eq!(code, super::PAM_SUCCESS);
+    }
+
+    // @spec:AC-115
+    #[test]
+    fn pinning_the_module_resident_is_idempotent_and_never_panics() {
+        unsafe {
+            super::pin_module_resident();
+            super::pin_module_resident();
+        }
+    }
+
+    // @spec:AC-115
+    #[test]
+    fn concurrent_signal_guards_serialize_instead_of_racing() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let overlapping = Arc::new(AtomicUsize::new(0));
+        let max_overlap = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let overlapping = overlapping.clone();
+            let max_overlap = max_overlap.clone();
+            handles.push(std::thread::spawn(move || {
+                let _guard = super::SignalGuard::engage();
+                let now = overlapping.fetch_add(1, Ordering::SeqCst) + 1;
+                max_overlap.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                overlapping.fetch_sub(1, Ordering::SeqCst);
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(max_overlap.load(Ordering::SeqCst), 1);
     }
 }

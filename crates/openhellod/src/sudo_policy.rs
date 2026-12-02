@@ -6,8 +6,17 @@ use std::path::PathBuf;
 use std::process::Command;
 
 const SYSTEM_DROP_IN_DIR: &str = "/etc/sudoers.d";
+const DROP_IN_PREFIX: &str = "openhello-uid";
 const TARGET_PASSWORD_OPTIONS: [&str; 3] = ["targetpw", "rootpw", "runaspw"];
 const DEFAULTS_HEADER: &str = "Matching Defaults entries for ";
+const COMMANDS_HEADER: &str = "may run the following commands";
+const FULL_ADMIN_GRANTS: [&str; 2] = ["(ALL) ALL", "(ALL : ALL) ALL"];
+const SUDO_CANDIDATES: [&str; 2] = ["/usr/bin/sudo", "/bin/sudo"];
+const VISUDO_CANDIDATES: [&str; 2] = ["/usr/sbin/visudo", "/sbin/visudo"];
+
+fn resolve_helper(candidates: &[&str]) -> PathBuf {
+    candidates.iter().find(|path| fs::metadata(path).is_ok()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(candidates[0]))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SudoPolicy {
@@ -49,6 +58,14 @@ pub fn policy_from_listing(listing: &str) -> SudoPolicy {
     }
 }
 
+pub fn grants_full_administrator(listing: &str) -> bool {
+    listing
+        .lines()
+        .skip_while(|line| !line.contains(COMMANDS_HEADER))
+        .skip(1)
+        .any(|line| FULL_ADMIN_GRANTS.contains(&line.trim()))
+}
+
 fn split_entries(text: &str) -> Vec<&str> {
     let mut entries = Vec::new();
     let (mut start, mut quoted) = (0, false);
@@ -74,7 +91,7 @@ pub struct SudoPolicyStore {
 
 impl SudoPolicyStore {
     pub fn system() -> Self {
-        Self::new(SYSTEM_DROP_IN_DIR, "sudo", "visudo")
+        Self::new(SYSTEM_DROP_IN_DIR, resolve_helper(&SUDO_CANDIDATES), resolve_helper(&VISUDO_CANDIDATES))
     }
 
     pub fn new(drop_in_dir: impl Into<PathBuf>, sudo: impl Into<PathBuf>, visudo: impl Into<PathBuf>) -> Self {
@@ -82,15 +99,41 @@ impl SudoPolicyStore {
     }
 
     fn drop_in(&self, uid: u32) -> PathBuf {
-        self.drop_in_dir.join(format!("openhello-uid{uid}"))
+        self.drop_in_dir.join(format!("{DROP_IN_PREFIX}{uid}"))
+    }
+
+    pub fn prune_stale(&self) -> Vec<u32> {
+        let Ok(entries) = fs::read_dir(&self.drop_in_dir) else {
+            return Vec::new();
+        };
+        let mut pruned = Vec::new();
+        for entry in entries.flatten() {
+            let Some(uid) = drop_in_uid(&entry.file_name().to_string_lossy()) else { continue };
+            if user_name(uid).is_none() && fs::remove_file(entry.path()).is_ok() {
+                pruned.push(uid);
+            }
+        }
+        pruned
     }
 
     pub fn detect(&self, uid: u32) -> SudoPolicy {
-        let Some(user) = user_name(uid) else { return SudoPolicy::Unavailable };
-        match Command::new(&self.sudo).args(["-n", "-l", "-U", &user]).env("LC_ALL", "C").output() {
-            Ok(output) => policy_from_listing(&String::from_utf8_lossy(&output.stdout)),
-            Err(_) => SudoPolicy::Unavailable,
+        match self.listing(uid) {
+            Some(listing) => policy_from_listing(&listing),
+            None => SudoPolicy::Unavailable,
         }
+    }
+
+    pub fn is_full_administrator(&self, uid: u32) -> bool {
+        match self.listing(uid) {
+            Some(listing) => policy_from_listing(&listing) == SudoPolicy::RootPassword || grants_full_administrator(&listing),
+            None => false,
+        }
+    }
+
+    fn listing(&self, uid: u32) -> Option<String> {
+        let user = user_name(uid)?;
+        let output = Command::new(&self.sudo).args(["-n", "-l", "-U", &user]).env("LC_ALL", "C").output().ok()?;
+        Some(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
     pub fn use_own_password(&self, uid: u32) -> Result<SudoPolicy, String> {
@@ -164,6 +207,10 @@ impl SudoPolicyStore {
             Err(format!("visudo rejected the drop-in: {}", String::from_utf8_lossy(&output.stderr).trim()))
         }
     }
+}
+
+fn drop_in_uid(file_name: &str) -> Option<u32> {
+    file_name.strip_prefix(DROP_IN_PREFIX)?.parse().ok()
 }
 
 pub(crate) fn user_name(uid: u32) -> Option<String> {

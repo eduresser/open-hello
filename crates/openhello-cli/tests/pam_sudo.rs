@@ -22,10 +22,10 @@ const INCLUDED: &str = "sudo-openhello";
 const BUS_NAME: &str = "io.openhello.Biometrics1";
 const OBJECT_PATH: &str = "/io/openhello/Biometrics1";
 const STACK: &str = include_str!("../../../packaging/pam/sudo-openhello");
-const INTERACTIVE_SERVICE: &str = "openhello-interactive";
+const INTERACTIVE_SERVICE: &str = "sudo-i";
 const COMMON_STACK: &str = "auth sufficient pam_openhello.so\n";
 const INTERACTIVE_STACK: &str = "auth sufficient pam_openhello.so\nauth required pam_deny.so\n";
-const DENIED_SERVICES: [&str; 13] = [
+const SERVICES_NOT_ON_THE_ALLOW_LIST: [&str; 16] = [
     "login",
     "su",
     "su-l",
@@ -39,6 +39,9 @@ const DENIED_SERVICES: [&str; 13] = [
     "runuser",
     "runuser-l",
     "other",
+    "xrdp-sesman",
+    "cups",
+    "dovecot",
 ];
 const WITHIN_BUDGET: Duration = Duration::from_secs(5);
 const SLOW_VERIFY: Duration = Duration::from_secs(6);
@@ -225,7 +228,7 @@ struct FakeBiometrics;
 
 #[zbus::interface(name = "io.openhello.Biometrics1")]
 impl FakeBiometrics {
-    async fn verify_for_sign_in(&self, uid: u32) -> Result<bool, FakeError> {
+    async fn verify_for_sign_in(&self, uid: u32, _challenge_digest: Vec<u8>) -> Result<bool, FakeError> {
         let (mode, socket) = {
             let mut guard = VERIFY.lock().unwrap_or_else(PoisonError::into_inner);
             let state = guard.as_mut().expect("verify state set by the test");
@@ -1290,13 +1293,15 @@ fn a_local_interactive_service_authenticates_a_face_without_privilege_and_falls_
 }
 
 // @covers:AC-028-pam-path
+// @spec:AC-098
+// @spec:AC-103
 #[test]
-fn the_common_stack_placement_acts_on_local_services_and_ignores_the_denylist_remote_and_root() {
+fn the_common_stack_placement_acts_on_allow_listed_services_and_ignores_the_rest_remote_and_root() {
     let rig = rig();
     with_fixture(&rig, |fixture| {
         let services = services(&rig, fixture);
 
-        for service in ["sudo", "polkit-1", INTERACTIVE_SERVICE] {
+        for service in ["sudo", "polkit-1", "gdm-password", INTERACTIVE_SERVICE] {
             let acted = scenario(
                 &rig,
                 fixture,
@@ -1309,7 +1314,7 @@ fn the_common_stack_placement_acts_on_local_services_and_ignores_the_denylist_re
         }
 
         let mut ignored = Vec::new();
-        for service in DENIED_SERVICES {
+        for service in SERVICES_NOT_ON_THE_ALLOW_LIST {
             ignored.push((
                 service,
                 scenario(
@@ -1362,6 +1367,64 @@ fn the_common_stack_placement_acts_on_local_services_and_ignores_the_denylist_re
                 outcome.elapsed
             );
         }
+    });
+}
+
+const OTHER_ACCOUNT: &str = "nobody";
+
+// @spec:AC-096
+#[test]
+fn another_user_asking_for_my_account_gets_a_password_prompt() {
+    let rig = rig();
+    with_fixture(&rig, |fixture| {
+        let services = services(&rig, fixture);
+
+        let outcome = scenario(
+            &rig,
+            fixture,
+            &services,
+            Stack {
+                user: Some(OTHER_ACCOUNT),
+                ..Stack::common(Verify::Matches, SERVICE)
+            },
+        );
+
+        assert!(!outcome.granted());
+        assert_eq!(outcome.reached, ["authtok=unset"]);
+        assert_eq!(
+            outcome.verify_calls, 0,
+            "the camera must not turn on for another user's account"
+        );
+        assert!(outcome.showed_no_message());
+        assert!(outcome.elapsed < WITHIN_BUDGET, "{:?}", outcome.elapsed);
+    });
+}
+
+// @spec:AC-097
+#[test]
+fn a_polkit_prompt_answered_for_another_identity_does_not_use_the_face() {
+    let rig = rig();
+    with_fixture(&rig, |fixture| {
+        let services = services(&rig, fixture);
+
+        let outcome = scenario(
+            &rig,
+            fixture,
+            &services,
+            Stack {
+                user: Some(OTHER_ACCOUNT),
+                ..Stack::common(Verify::Matches, "polkit-1")
+            },
+        );
+
+        assert!(!outcome.granted());
+        assert_eq!(outcome.reached, ["authtok=unset"]);
+        assert_eq!(
+            outcome.verify_calls, 0,
+            "a polkit prompt answered for another identity must not turn on the camera"
+        );
+        assert!(outcome.showed_no_message());
+        assert!(outcome.elapsed < WITHIN_BUDGET, "{:?}", outcome.elapsed);
     });
 }
 

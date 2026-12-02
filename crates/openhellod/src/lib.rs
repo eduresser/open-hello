@@ -1,3 +1,4 @@
+pub mod admin_helper;
 pub mod backends;
 pub mod config;
 pub mod core;

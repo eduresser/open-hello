@@ -17,10 +17,18 @@ impl Sandbox {
         fs::create_dir(dir.path().join("bin")).unwrap();
         fs::create_dir(dir.path().join("systemd")).unwrap();
         let log = dir.path().join("calls");
-        for (tool, exit) in [("openhello-cli", pam_enable_exit), ("systemctl", 0), ("semodule", 0)] {
+        for (tool, exit) in [
+            ("openhello-cli", pam_enable_exit),
+            ("systemctl", 0),
+            ("semodule", 0),
+            ("groupadd", 0),
+            ("useradd", 0),
+            ("usermod", 0),
+        ] {
             let script = format!(
-                "#!/bin/sh\necho \"{tool} $*\" >> {log}\n[ \"$1 $2\" = \"pam enable\" ] && exit {exit}\n[ \"$1 $2\" = \"admin own-password\" ] && exit ${{FAKE_SUDO_EXIT:-0}}\nexit 0\n",
-                log = log.display()
+                "#!/bin/sh\necho \"{tool} $*\" >> {log}\n[ \"$1 $2\" = \"pam enable\" ] && exit {exit}\n[ \"$1 $2\" = \"admin own-password\" ] && exit ${{FAKE_SUDO_EXIT:-0}}\nexit ${{FAKE_{ENV}_EXIT:-0}}\n",
+                log = log.display(),
+                ENV = tool.to_uppercase().replace('-', "_"),
             );
             let path = dir.path().join("bin").join(tool);
             fs::write(&path, script).unwrap();
@@ -29,6 +37,16 @@ impl Sandbox {
         let selinux = dir.path().join("bin/selinuxenabled");
         fs::write(&selinux, "#!/bin/sh\nexit ${FAKE_SELINUX:-1}\n").unwrap();
         fs::set_permissions(&selinux, fs::Permissions::from_mode(0o755)).unwrap();
+        let getent = dir.path().join("bin/getent");
+        fs::write(
+            &getent,
+            format!(
+                "#!/bin/sh\necho \"getent $*\" >> {log}\ncase \"$1 $2\" in\n  \"group openhello\"|\"passwd openhello\") [ -n \"$FAKE_GETENT_ACCOUNT_EXISTS\" ] && exit 0 || exit 2 ;;\n  \"group video\") exit ${{FAKE_GETENT_VIDEO_EXIT:-0}} ;;\n  \"group tss\") exit ${{FAKE_GETENT_TSS_EXIT:-0}} ;;\n  *) exit 2 ;;\nesac\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&getent, fs::Permissions::from_mode(0o755)).unwrap();
         Sandbox { dir }
     }
 
@@ -40,20 +58,34 @@ impl Sandbox {
         self.run_with(script, args, &[])
     }
 
+    // Shipped scripts hardcode real system paths and call openhello-cli by absolute path
+    // (@spec:AC-130). Tests never set those paths through environment overrides: instead this
+    // rewrites a private copy of the real script, substituting the sandbox's paths for the
+    // shipped ones, so the script's actual logic still runs end to end.
+    fn sandboxed_script(&self, script: &str) -> PathBuf {
+        let original = fs::read_to_string(repo().join("packaging/package").join(script)).unwrap();
+        let rewritten = original
+            .replace("/var/lib/openhello", &self.state().to_string_lossy())
+            .replace("/run/systemd/system", &self.dir.path().join("systemd").to_string_lossy())
+            .replace("/etc/sudoers.d", &self.sudoers().to_string_lossy())
+            .replace("/etc/polkit-1/rules.d", &self.polkit_rules().to_string_lossy())
+            .replace("/usr/share/openhello/selinux/openhello.cil", "/pkg/openhello.cil")
+            .replace("/usr/bin/openhello-cli", "openhello-cli");
+        let path = self.dir.path().join(script);
+        fs::write(&path, rewritten).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
     fn run_with(&self, script: &str, args: &[&str], env: &[(&str, &str)]) -> (i32, String) {
         let path = format!("{}:{}", self.dir.path().join("bin").display(), std::env::var("PATH").unwrap());
         let out = Command::new("sh")
             .env_remove("SUDO_UID")
             .env_remove("PKEXEC_UID")
             .envs(env.iter().copied())
-            .arg(repo().join("packaging/package").join(script))
+            .arg(self.sandboxed_script(script))
             .args(args)
             .env("PATH", path)
-            .env("OPENHELLO_PKG_STATE_DIR", self.state())
-            .env("OPENHELLO_PKG_SYSTEMD_RUN_DIR", self.dir.path().join("systemd"))
-            .env("OPENHELLO_PKG_SUDOERS_DIR", self.sudoers())
-            .env("OPENHELLO_PKG_POLKIT_RULES_DIR", self.polkit_rules())
-            .env("OPENHELLO_PKG_SELINUX_MODULE", "/pkg/openhello.cil")
             .output()
             .unwrap();
         (out.status.code().unwrap(), String::from_utf8_lossy(&out.stderr).into_owned())
@@ -70,6 +102,30 @@ impl Sandbox {
     fn calls(&self) -> String {
         fs::read_to_string(self.dir.path().join("calls")).unwrap_or_default()
     }
+}
+
+// @spec:AC-130
+#[test]
+fn shipped_scripts_use_absolute_paths_and_ignore_openhello_pkg_variables() {
+    for script in ["postinstall.sh", "preremove.sh"] {
+        let text = fs::read_to_string(repo().join("packaging/package").join(script)).unwrap();
+        assert!(!text.contains("OPENHELLO_PKG_"), "{script} still reads a test override: {text}");
+        assert!(text.contains("/usr/bin/openhello-cli"), "{script} must call openhello-cli by absolute path: {text}");
+        assert!(!text.contains("\nopenhello-cli "), "{script} must not call openhello-cli by bare name: {text}");
+    }
+
+    let sandbox = Sandbox::new(0);
+    let (status, _) = sandbox.run_with(
+        "postinstall.sh",
+        &["configure"],
+        &[
+            ("OPENHELLO_PKG_STATE_DIR", "/nonexistent-should-be-ignored"),
+            ("OPENHELLO_PKG_SELINUX_MODULE", "/nonexistent-should-be-ignored.cil"),
+        ],
+    );
+    assert_eq!(status, 0);
+    assert!(sandbox.state().join("pam-enabled-by-package").exists(), "the sandbox's own state dir must still be used");
+    assert!(!Path::new("/nonexistent-should-be-ignored").exists());
 }
 
 #[test]
@@ -168,7 +224,7 @@ fn packaged_destinations() -> Vec<String> {
 fn every_path_the_units_and_config_use_is_in_the_package() {
     let destinations = packaged_destinations();
     let mut referenced = Vec::new();
-    for unit in ["openhellod.service", "openhello-keyd.service"] {
+    for unit in ["openhellod.service", "openhello-keyd.service", "openhello-admin.service"] {
         let text = fs::read_to_string(repo().join("packaging").join(unit)).unwrap();
         for word in text.replace("@LIBEXECDIR@", "/usr/libexec/openhello").split_whitespace() {
             let word = word.rsplit('=').next().unwrap().trim_start_matches('-');
@@ -279,12 +335,202 @@ fn the_selinux_module_is_loaded_and_removed_only_where_selinux_is_enabled() {
 }
 
 #[test]
-fn the_packaged_selinux_module_only_widens_the_polkit_helper_and_login_manager_domains() {
+fn the_packaged_selinux_module_only_widens_the_polkit_helper_login_manager_and_runtime_directory_owner_domains() {
     let module = fs::read_to_string(repo().join("packaging/selinux/openhello.cil")).unwrap();
     let rules: Vec<&str> = module.lines().filter(|l| !l.trim().is_empty() && !l.starts_with(';')).collect();
     assert!(!rules.is_empty());
     for rule in rules {
-        assert!(rule.starts_with("(allow policykit_auth_t ") || rule.starts_with("(allow xdm_t "), "{rule}");
+        let is_allow = rule.starts_with("(allow policykit_auth_t ") || rule.starts_with("(allow xdm_t ") || rule.starts_with("(allow init_t ");
+        let is_type_decl = rule.starts_with("(type openhello_var_run_t")
+            || rule.starts_with("(roletype object_r openhello_var_run_t")
+            || rule.starts_with("(typeattributeset ")
+            || rule.starts_with("(filecon ");
+        assert!(is_allow || is_type_decl, "{rule}");
     }
     assert!(packaged_destinations().contains(&"/usr/share/openhello/selinux/openhello.cil".to_string()));
+}
+
+// @spec:AC-129
+#[test]
+fn the_polkit_helper_connects_only_to_keyds_own_socket_type_not_every_var_run_t_socket() {
+    let module = fs::read_to_string(repo().join("packaging/selinux/openhello.cil")).unwrap();
+
+    assert!(module.contains("(type openhello_var_run_t)"), "{module}");
+    assert!(
+        module.contains(r#"(filecon "/run/openhello(/.*)?" any (system_u object_r openhello_var_run_t"#),
+        "{module}"
+    );
+    assert!(
+        module.contains("(allow policykit_auth_t openhello_var_run_t (dir (getattr open search)))"),
+        "{module}"
+    );
+    assert!(
+        module.contains("(allow policykit_auth_t openhello_var_run_t (sock_file (getattr write)))"),
+        "{module}"
+    );
+
+    // the generic var_run_t grant for the polkit helper's dir/sock_file access is gone: only
+    // keyd's own runtime directory type is reachable now.
+    assert!(!module.contains("(allow policykit_auth_t var_run_t (dir"), "{module}");
+    assert!(!module.contains("(allow policykit_auth_t var_run_t (sock_file"), "{module}");
+}
+
+// @spec:AC-102
+#[test]
+fn the_login_manager_reaches_keyds_socket_and_reads_the_display_manager_alias() {
+    let module = fs::read_to_string(repo().join("packaging/selinux/openhello.cil")).unwrap();
+    for rule in [
+        "(allow xdm_t openhello_var_run_t (dir (getattr open search)))",
+        "(allow xdm_t openhello_var_run_t (sock_file (getattr write)))",
+        "(allow xdm_t systemd_unit_file_t (lnk_file (read)))",
+    ] {
+        assert!(module.contains(rule), "{rule}\n{module}");
+    }
+    assert!(!module.contains("(allow xdm_t var_run_t"), "the login manager must not keep every var_run_t socket: {module}");
+}
+
+// @spec:AC-120
+#[test]
+fn the_sudo_own_password_polkit_prompt_says_the_account_becomes_an_administrator() {
+    let policy = fs::read_to_string(repo().join("crates/openhellod/io.openhello.Biometrics1.policy")).unwrap();
+    let action = policy.split("id=\"io.openhello.biometrics.sudo-own-password\"").nth(1).unwrap();
+    let message = action.split("<message>").nth(1).unwrap().split("</message>").next().unwrap();
+    assert!(message.contains("administrator"), "{message}");
+    assert!(message.contains("own password or face") || message.contains("own password or its face"), "{message}");
+}
+
+#[test]
+fn readme_documents_the_same_user_and_wrapper_managed_stack_limitations() {
+    let readme = fs::read_to_string(repo().join("README.md")).unwrap();
+    let section = readme
+        .split("## Known limitations")
+        .nth(1)
+        .unwrap()
+        .split("\n## ")
+        .next()
+        .unwrap();
+
+    // @spec:AC-116
+    assert!(section.contains("sudo"), "{section}");
+    assert!(section.contains("Windows Hello"), "{section}");
+    assert!(section.contains("another user's account"), "{section}");
+    assert!(section.contains("remote session"), "{section}");
+    assert!(section.contains("allow list"), "{section}");
+
+    // @spec:AC-159
+    assert!(section.contains("pam-config"), "{section}");
+    assert!(section.contains("authselect"), "{section}");
+    assert!(section.contains("managed stack file") || section.contains("managed substack"), "{section}");
+    assert!(section.contains("pam_faillock"), "{section}");
+    assert!(section.contains("not worsened"), "{section}");
+}
+
+// @spec:AC-124
+#[test]
+fn openhellod_service_runs_unprivileged_with_no_access_to_the_admin_files() {
+    let unit = fs::read_to_string(repo().join("packaging/openhellod.service")).unwrap();
+    assert!(unit.lines().any(|l| l == "User=openhello"), "{unit}");
+    assert!(unit.lines().any(|l| l == "SupplementaryGroups=video tss"), "{unit}");
+    assert!(unit.lines().any(|l| l == "CapabilityBoundingSet="), "{unit}");
+    assert!(!unit.contains("CAP_DAC_OVERRIDE") && !unit.contains("CAP_SETUID") && !unit.contains("CAP_SETGID"), "{unit}");
+    assert!(!unit.contains("ReadWritePaths"), "{unit}");
+    assert!(unit.contains("SystemCallFilter=~@privileged"), "{unit}");
+    assert!(unit.contains("DeviceAllow=char-video4linux rw"), "the camera must stay reachable: {unit}");
+    assert!(unit.contains("DeviceAllow=/dev/tpmrm0 rw"), "template-key unseal still needs the TPM: {unit}");
+}
+
+#[test]
+fn a_camera_that_appears_after_boot_starts_openhellod_without_manual_steps() {
+    let rule = fs::read_to_string(repo().join("packaging/udev/60-openhello.rules")).unwrap();
+    assert!(rule.contains(r#"SUBSYSTEM=="video4linux""#) && rule.contains(r#"ENV{SYSTEMD_WANTS}+="openhellod.service""#), "{rule}");
+    assert!(packaged_destinations().contains(&"/usr/lib/udev/rules.d/60-openhello.rules".to_string()));
+    let unit = fs::read_to_string(repo().join("packaging/openhellod.service")).unwrap();
+    assert!(unit.lines().any(|l| l == "RestartSec=2"), "five instant restarts would exhaust the start limit before a late camera appears: {unit}");
+}
+
+// @spec:AC-127
+#[test]
+fn keyd_can_hand_its_ticket_socket_to_the_unprivileged_openhellod() {
+    let unit = fs::read_to_string(repo().join("packaging/openhello-keyd.service")).unwrap();
+    let lines: Vec<&str> = unit.lines().collect();
+    assert!(lines.contains(&"CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_CHOWN"), "{unit}");
+    let deny = lines.iter().position(|l| l.starts_with("SystemCallFilter=~") && l.contains("@privileged")).expect("keyd denies @privileged");
+    let chown = lines.iter().position(|l| *l == "SystemCallFilter=@chown").expect("@privileged also denies chown");
+    assert!(chown > deny, "@chown must be re-allowed after the @privileged deny: {unit}");
+}
+
+// @spec:AC-125
+#[test]
+fn the_admin_helper_unit_keeps_the_root_powers_openhellod_gave_up() {
+    let unit = fs::read_to_string(repo().join("packaging/openhello-admin.service")).unwrap();
+    assert!(unit.contains("CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID"), "{unit}");
+    assert!(unit.contains("ReadWritePaths=-/etc/sudoers.d -/etc/polkit-1"), "{unit}");
+    assert!(!unit.lines().any(|l| l.starts_with("User=")), "the helper must stay root: {unit}");
+
+    let socket = fs::read_to_string(repo().join("packaging/openhello-admin.socket")).unwrap();
+    assert!(socket.contains("ListenStream=/run/openhello/admin.sock"), "{socket}");
+    assert!(socket.contains("SocketGroup=openhello"), "only the service account's group may connect: {socket}");
+    assert!(socket.contains("SocketMode=0660"), "{socket}");
+    assert!(socket.contains("Accept=no"), "{socket}");
+
+    assert!(packaged_destinations().contains(&"/usr/libexec/openhello/openhello-admin".to_string()));
+    assert!(packaged_destinations().contains(&"/usr/lib/systemd/system/openhello-admin.service".to_string()));
+    assert!(packaged_destinations().contains(&"/usr/lib/systemd/system/openhello-admin.socket".to_string()));
+}
+
+// @spec:AC-124
+#[test]
+fn the_dbus_policy_lets_the_service_account_own_the_bus_name() {
+    let policy = fs::read_to_string(repo().join("packaging/io.openhello.Biometrics1.conf")).unwrap();
+    assert!(policy.contains(r#"user="openhello""#), "{policy}");
+    assert!(!policy.contains(r#"user="root""#), "openhellod no longer runs as root: {policy}");
+}
+
+// @spec:AC-124
+#[test]
+fn postinstall_creates_the_service_account_once_before_the_state_directory_is_chowned() {
+    let sandbox = Sandbox::new(0);
+    let (status, _) = sandbox.run("postinstall.sh", &["configure"]);
+    assert_eq!(status, 0);
+    let calls = sandbox.calls();
+    assert!(calls.contains("groupadd -r openhello"), "{calls}");
+    assert!(calls.contains("--system") && calls.contains("--no-create-home") && calls.contains("--gid openhello openhello"), "{calls}");
+    assert!(
+        calls.contains("--shell /usr/sbin/nologin") || calls.contains("--shell /sbin/nologin") || calls.contains("--shell /bin/false"),
+        "{calls}"
+    );
+    assert!(calls.contains("usermod --append --groups video openhello"), "{calls}");
+    assert!(calls.contains("usermod --append --groups tss openhello"), "{calls}");
+    let postinstall = fs::read_to_string(repo().join("packaging/package/postinstall.sh")).unwrap();
+    assert!(postinstall.contains("chown \"$SERVICE_ACCOUNT:$SERVICE_ACCOUNT\" \"$STATE_DIR\""), "{postinstall}");
+
+    fs::remove_file(sandbox.dir.path().join("calls")).unwrap();
+    let (status, _) = sandbox.run_with("postinstall.sh", &["2"], &[("FAKE_GETENT_ACCOUNT_EXISTS", "1")]);
+    assert_eq!(status, 0);
+    let calls = sandbox.calls();
+    assert!(!calls.contains("groupadd"), "an existing account is never recreated: {calls}");
+    assert!(!calls.contains("useradd"), "an existing account is never recreated: {calls}");
+    assert!(calls.contains("usermod --gid openhello openhello"), "{calls}");
+    assert!(calls.contains("usermod --append --groups video openhello"), "group membership is refreshed every run: {calls}");
+}
+
+// @spec:AC-124
+#[test]
+fn a_missing_device_group_is_a_warning_not_a_failed_install() {
+    let sandbox = Sandbox::new(0);
+    let (status, stderr) = sandbox.run_with("postinstall.sh", &["configure"], &[("FAKE_GETENT_TSS_EXIT", "2")]);
+    assert_eq!(status, 0);
+    assert!(stderr.contains("tss") && stderr.contains("does not exist"), "{stderr}");
+    assert!(!sandbox.calls().contains("usermod --append --groups tss"), "{}", sandbox.calls());
+}
+
+// @spec:AC-125
+#[test]
+fn postinstall_enables_and_restarts_the_socket_activated_admin_helper() {
+    let sandbox = Sandbox::new(0);
+    let (status, _) = sandbox.run("postinstall.sh", &["configure"]);
+    assert_eq!(status, 0);
+    let calls = sandbox.calls();
+    assert!(calls.contains("systemctl enable openhello-keyd.service openhellod.service openhello-admin.socket"), "{calls}");
+    assert!(calls.contains("systemctl restart openhello-admin.socket"), "{calls}");
 }

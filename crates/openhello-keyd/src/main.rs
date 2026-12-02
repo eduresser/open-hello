@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -5,7 +6,7 @@ use std::time::Duration;
 
 use openhello_keyd::config::{AuthMode, BusKind, DaemonConfig};
 use openhello_keyd::dbus_service::{
-    Authorizer, RootOnlyAuthorizer, Service, BUS_NAME, OBJECT_PATH,
+    Authorizer, RootOnlyAuthorizer, Service, ServicePeerAuthorizer, BUS_NAME, OBJECT_PATH,
 };
 use openhello_keyd::polkit::{DbusPolkit, PolkitAuthorizer};
 use openhello_keyd::logging::{log, Level, Value};
@@ -21,8 +22,33 @@ extern "C" fn request_stop(_: libc::c_int) {
     STOP.store(true, Ordering::SeqCst);
 }
 
+const LEGACY_MAPFILE: &str = "/etc/openhello/pkcs11-subject-map";
+
+fn migrate_legacy_mapfile(current: &Path, legacy: &Path) -> Result<(), String> {
+    if current == legacy || current.exists() {
+        return Ok(());
+    }
+    match std::fs::symlink_metadata(legacy) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("cannot check {}: {e}", legacy.display())),
+    }
+    if let Some(dir) = current.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot prepare {}: {e}", dir.display()))?;
+    }
+    std::fs::rename(legacy, current).map_err(|e| {
+        format!(
+            "cannot migrate {} to {}: {e}",
+            legacy.display(),
+            current.display()
+        )
+    })
+}
+
 fn run(config: DaemonConfig) -> Result<(), String> {
     openhello_keyd::logging::set_level(config.log_level);
+    migrate_legacy_mapfile(&config.keyd.mapfile, Path::new(LEGACY_MAPFILE))?;
     let protectors = Arc::new(Protectors::new(config.keyd).map_err(|e| e.to_string())?);
     let outcome = protectors
         .ensure_lockout_policy(&LockoutPolicy::RECOMMENDED)
@@ -40,6 +66,7 @@ fn run(config: DaemonConfig) -> Result<(), String> {
         );
     }
     protectors.keyd().backfill_auth_keys();
+    let service_uid = config.ticket.allowed_uid;
     let _ticket_socket =
         TicketSocket::bind(protectors.clone(), config.ticket).map_err(|e| e.to_string())?;
     let _unlock_socket =
@@ -50,6 +77,7 @@ fn run(config: DaemonConfig) -> Result<(), String> {
         AuthMode::Polkit => Arc::new(PolkitAuthorizer::new(Arc::new(DbusPolkit))),
         AuthMode::RootOnly => Arc::new(RootOnlyAuthorizer),
     };
+    let authorizer: Arc<dyn Authorizer> = Arc::new(ServicePeerAuthorizer::new(authorizer, service_uid));
     let service = Service::new(protectors, authorizer);
 
     unsafe {
@@ -81,7 +109,14 @@ fn run(config: DaemonConfig) -> Result<(), String> {
     })
 }
 
+fn disable_core_dumps() {
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+    }
+}
+
 fn main() -> ExitCode {
+    disable_core_dumps();
     let config = match DaemonConfig::from_env() {
         Ok(config) => config,
         Err(problem) => {
@@ -95,5 +130,59 @@ fn main() -> ExitCode {
             eprintln!("openhello-keyd: {problem}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    // @spec:AC-128
+    fn disabling_core_dumps_clears_the_process_dumpable_flag() {
+        disable_core_dumps();
+        let dumpable = unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) };
+        assert_eq!(dumpable, 0);
+    }
+
+    #[test]
+    // @spec:AC-126
+    fn an_existing_legacy_mapfile_is_moved_once_and_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("pkcs11-subject-map");
+        let current = dir.path().join("auth/pkcs11-subject-map");
+        std::fs::write(&legacy, "CN=openhello-uid-1000 -> ana\n").unwrap();
+
+        migrate_legacy_mapfile(&current, &legacy).unwrap();
+        assert!(!legacy.exists());
+        assert_eq!(
+            std::fs::read_to_string(&current).unwrap(),
+            "CN=openhello-uid-1000 -> ana\n"
+        );
+
+        std::fs::write(&legacy, "CN=openhello-uid-2000 -> bia\n").unwrap();
+        migrate_legacy_mapfile(&current, &legacy).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&current).unwrap(),
+            "CN=openhello-uid-1000 -> ana\n",
+            "an already-migrated mapping file is never overwritten"
+        );
+        assert!(
+            legacy.exists(),
+            "a stray legacy file is left in place, not lost"
+        );
+    }
+
+    #[test]
+    // @spec:AC-126
+    fn migration_is_a_no_op_without_a_legacy_file_or_when_the_path_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("pkcs11-subject-map");
+        let current = dir.path().join("auth/pkcs11-subject-map");
+        migrate_legacy_mapfile(&current, &legacy).unwrap();
+        assert!(!current.exists());
+
+        migrate_legacy_mapfile(&legacy, &legacy).unwrap();
+        assert!(!legacy.exists());
     }
 }

@@ -1,0 +1,34 @@
+[Unit]
+Description=open-hello admin helper (writes /etc/sudoers.d and /etc/polkit-1/rules.d for the admin switch)
+Requires=openhello-admin.socket
+After=openhello-admin.socket
+
+[Service]
+Type=simple
+ExecStart=@LIBEXECDIR@/openhello-admin
+Restart=on-failure
+
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ProtectSystem=strict
+ReadWritePaths=-/etc/sudoers.d -/etc/polkit-1
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+DevicePolicy=closed
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@mount @debug @cpu-emulation @obsolete @raw-io @reboot @swap @module @clock
+SystemCallErrorNumber=EPERM

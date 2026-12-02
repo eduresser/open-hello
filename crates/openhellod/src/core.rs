@@ -7,6 +7,7 @@ use crate::backends::{
 use crate::keyd_client::{KeyPurge, KeydClient};
 use crate::logging::{Level, Logger, Value};
 use crate::ticket_client::{TicketClient, TicketDelivery};
+use openhello_ticket::CHALLENGE_DIGEST_LEN;
 
 pub const MAX_SCORED_FRAMES: u32 = 16;
 pub const MAX_ATTEMPT_FRAMES: usize = 48;
@@ -14,6 +15,8 @@ pub const MAX_ATTEMPTS: u32 = 3;
 pub const DEFAULT_TARGET_FAR: f64 = 2e-4;
 pub const ATTEMPT_BUDGET: Duration = openhello_auth_proto::FACE_ATTEMPT_BUDGET;
 pub const DECISION_BUDGET: Duration = openhello_auth_proto::FACE_DECISION_BUDGET;
+pub const MAX_SCORED_ATTEMPTS_PER_UID: usize = 9;
+pub const SCORED_ATTEMPT_WINDOW: Duration = Duration::from_secs(60);
 
 pub type Cancel<'a> = &'a dyn Fn() -> bool;
 
@@ -89,6 +92,7 @@ pub struct Biometrics {
     keyd: Option<KeydClient>,
     last_key_purge: Option<KeyPurge>,
     clock: Box<dyn Clock>,
+    scored_attempts: HashMap<u32, Vec<Duration>>,
 }
 
 impl Biometrics {
@@ -98,7 +102,7 @@ impl Biometrics {
         storage: Box<dyn StorageBackend>,
         target_far: f64,
     ) -> Self {
-        Self { sensor, engine, storage, sessions: HashMap::new(), next_session: 1, started: Instant::now(), target_far, logger: Logger::stderr(Level::Info), tickets: None, last_delivery: None, keyd: None, last_key_purge: None, clock: Box::new(SystemClock(Instant::now())) }
+        Self { sensor, engine, storage, sessions: HashMap::new(), next_session: 1, started: Instant::now(), target_far, logger: Logger::stderr(Level::Info), tickets: None, last_delivery: None, keyd: None, last_key_purge: None, clock: Box::new(SystemClock(Instant::now())), scored_attempts: HashMap::new() }
     }
 
     pub fn with_logger(mut self, logger: Logger) -> Self {
@@ -197,10 +201,22 @@ impl Biometrics {
     }
 
     pub fn verify(&mut self, uid: u32) -> Result<bool, DaemonError> {
-        self.verify_cancellable(uid, &|| false)
+        self.verify_cancellable(uid, None, &|| false)
     }
 
-    pub fn verify_cancellable(&mut self, uid: u32, cancel: Cancel) -> Result<bool, DaemonError> {
+    pub fn verify_cancellable(
+        &mut self,
+        uid: u32,
+        challenge: Option<[u8; CHALLENGE_DIGEST_LEN]>,
+        cancel: Cancel,
+    ) -> Result<bool, DaemonError> {
+        if self.scored_attempt_budget_spent(uid) {
+            self.logger.log(Level::Warn, "attempt-budget-exceeded", &[("uid", Value::Uid(uid))]);
+            return Err(DaemonError::NoCamera(format!(
+                "uid {uid} already used {MAX_SCORED_ATTEMPTS_PER_UID} face attempts in the last {}s",
+                SCORED_ATTEMPT_WINDOW.as_secs()
+            )));
+        }
         let template = match self.storage.get(uid) {
             Ok(template) => template,
             Err(error @ (DaemonError::NotFound | DaemonError::Tampered)) => {
@@ -210,6 +226,7 @@ impl Biometrics {
             Err(other) => return Err(other),
         };
         let outcome = self.authenticate(&[(uid, template)], cancel)?;
+        self.record_scored_attempts(uid, outcome.attempts);
         let accepted = outcome.uid == Some(uid);
         self.logger.log(
             Level::Info,
@@ -222,7 +239,7 @@ impl Biometrics {
             ],
         );
         if accepted {
-            self.deliver_ticket(uid);
+            self.deliver_ticket(uid, challenge);
         }
         Ok(accepted)
     }
@@ -257,7 +274,7 @@ impl Biometrics {
             ],
         );
         if let Some(uid) = outcome.uid {
-            self.deliver_ticket(uid);
+            self.deliver_ticket(uid, None);
         }
         Ok(outcome.uid)
     }
@@ -291,14 +308,14 @@ impl Biometrics {
         self.sensor.release();
     }
 
-    pub fn reissue_ticket(&mut self, uid: u32) {
-        self.deliver_ticket(uid);
+    pub fn reissue_ticket(&mut self, uid: u32, challenge: Option<[u8; CHALLENGE_DIGEST_LEN]>) {
+        self.deliver_ticket(uid, challenge);
     }
 
-    fn deliver_ticket(&mut self, uid: u32) {
+    fn deliver_ticket(&mut self, uid: u32, challenge: Option<[u8; CHALLENGE_DIGEST_LEN]>) {
         self.last_delivery = None;
         let Some(client) = self.tickets.as_mut() else { return };
-        let delivery = client.deliver(uid);
+        let delivery = client.deliver(uid, challenge);
         self.logger.log(Level::Info, "ticket", &[("uid", Value::Uid(uid)), ("delivery", Value::Label(delivery.as_str()))]);
         self.last_delivery = Some(delivery);
     }
@@ -375,6 +392,20 @@ impl Biometrics {
 
     fn now_ms(&self) -> u64 {
         self.started.elapsed().as_millis() as u64
+    }
+
+    fn scored_attempt_budget_spent(&mut self, uid: u32) -> bool {
+        let now = self.clock.elapsed();
+        let window = SCORED_ATTEMPT_WINDOW;
+        let attempts = self.scored_attempts.entry(uid).or_default();
+        attempts.retain(|&at| now.saturating_sub(at) < window);
+        attempts.len() >= MAX_SCORED_ATTEMPTS_PER_UID
+    }
+
+    fn record_scored_attempts(&mut self, uid: u32, attempts: u32) {
+        let now = self.clock.elapsed();
+        let log = self.scored_attempts.entry(uid).or_default();
+        log.extend(std::iter::repeat(now).take(attempts as usize));
     }
 }
 
@@ -832,7 +863,7 @@ mod tests {
         assert!(broken.core.verify(1000).is_err());
         assert_eq!(broken.released(), 1);
         let mut left = rig(&[Script::Accept], FRAME, None);
-        assert!(left.core.verify_cancellable(1000, &|| true).is_err());
+        assert!(left.core.verify_cancellable(1000, None, &|| true).is_err());
         assert_eq!(left.released(), 1);
     }
 
@@ -861,7 +892,7 @@ mod tests {
         let keyd = TestKeyd::start(&socket, 1);
         let mut rig = rig(&[], FRAME, None);
         rig.core = rig.core.with_ticket_client(Some(TicketClient::new(&socket)));
-        rig.core.reissue_ticket(1000);
+        rig.core.reissue_ticket(1000, None);
         assert_eq!(rig.core.last_ticket_delivery(), Some(TicketDelivery::Delivered));
         assert_eq!(*keyd.connections.lock().unwrap(), 1);
         assert_eq!(rig.counters.frames.load(Ordering::SeqCst), 0);
@@ -924,12 +955,32 @@ mod tests {
         rig(&[Script::Accept], FRAME, Some(1))
     }
 
+    // @spec:AC-112
+    #[test]
+    fn nine_scored_attempts_in_60s_exhaust_the_uids_budget_then_free_up_after_the_window() {
+        use Script::Reject;
+        let mut rig = rig(&[Reject, Reject, Reject], FRAME, None);
+        for _ in 0..3 {
+            assert!(!rig.core.verify(1000).unwrap());
+        }
+        assert_eq!((rig.begun(), rig.ended()), (9, 9));
+        let frames_spent = rig.counters.frames.load(Ordering::SeqCst);
+
+        assert!(matches!(rig.core.verify(1000), Err(DaemonError::NoCamera(_))));
+        assert_eq!((rig.begun(), rig.ended()), (9, 9));
+        assert_eq!(rig.counters.frames.load(Ordering::SeqCst), frames_spent);
+
+        rig.clock.0.fetch_add(SCORED_ATTEMPT_WINDOW.as_millis() as u64, Ordering::SeqCst);
+        assert!(!rig.core.verify(1000).unwrap());
+        assert_eq!((rig.begun(), rig.ended()), (12, 12));
+    }
+
     // @spec:AC-043
     #[test]
     fn a_caller_that_leaves_between_attempts_ends_the_request_without_another_attempt() {
         let mut rig = rig(&[Script::Reject; 3], FRAME, None);
         let counters = rig.counters.clone();
-        let result = rig.core.verify_cancellable(1000, &|| counters.ended.load(Ordering::SeqCst) >= 1);
+        let result = rig.core.verify_cancellable(1000, None, &|| counters.ended.load(Ordering::SeqCst) >= 1);
         assert!(matches!(result, Err(DaemonError::Cancelled)));
         assert_eq!((rig.begun(), rig.ended()), (1, 1));
     }
@@ -939,13 +990,13 @@ mod tests {
     fn a_caller_that_leaves_stops_the_capture_ends_the_session_and_gets_no_ticket() {
         let mut rig = rig(&[Script::NoFace], FRAME, None);
         let counters = rig.counters.clone();
-        let result = rig.core.verify_cancellable(1000, &|| counters.frames.load(Ordering::SeqCst) >= 3);
+        let result = rig.core.verify_cancellable(1000, None, &|| counters.frames.load(Ordering::SeqCst) >= 3);
         assert!(matches!(result, Err(DaemonError::Cancelled)));
         assert_eq!(rig.counters.frames.load(Ordering::SeqCst), 3);
         assert_eq!((rig.begun(), rig.ended()), (1, 1));
 
         let mut queued = self::rig(&[Script::Accept], FRAME, None);
-        assert!(matches!(queued.core.verify_cancellable(1000, &|| true), Err(DaemonError::Cancelled)));
+        assert!(matches!(queued.core.verify_cancellable(1000, None, &|| true), Err(DaemonError::Cancelled)));
         assert!(matches!(queued.core.identify_cancellable(&|| true), Err(DaemonError::Cancelled)));
         assert_eq!((queued.begun(), queued.counters.frames.load(Ordering::SeqCst)), (0, 0));
     }
@@ -959,7 +1010,7 @@ mod tests {
         let mut rig = rig(&[Script::Accept], FRAME, None);
         rig.core = rig.core.with_ticket_client(Some(TicketClient::new(&socket)));
         let counters = rig.counters.clone();
-        let result = rig.core.verify_cancellable(1000, &|| counters.frames.load(Ordering::SeqCst) >= 1);
+        let result = rig.core.verify_cancellable(1000, None, &|| counters.frames.load(Ordering::SeqCst) >= 1);
         assert!(matches!(result, Err(DaemonError::Cancelled)));
         assert_eq!(rig.ended(), 1);
         assert_eq!(rig.core.last_ticket_delivery(), None);
@@ -989,6 +1040,25 @@ mod tests {
         assert!(core.verify(1000).unwrap());
         assert_eq!(core.last_ticket_delivery(), Some(TicketDelivery::Delivered));
         assert_eq!(*keyd.accepted_uids.lock().unwrap(), vec![1000]);
+    }
+
+    // @spec:AC-111
+    #[test]
+    fn a_sign_in_challenge_is_threaded_into_the_delivered_ticket() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("keyd.sock");
+        let keyd = TestKeyd::start(&socket, 3);
+        let mut core = keyd_core(storage_with(&[(1000, b"mine")]), true, b"mine", &socket);
+        let digest = openhello_ticket::challenge_digest(b"sudo-challenge");
+        assert!(core
+            .verify_cancellable(1000, Some(digest), &|| false)
+            .unwrap());
+        assert_eq!(core.last_ticket_delivery(), Some(TicketDelivery::Delivered));
+        assert_eq!(*keyd.accepted_uids.lock().unwrap(), vec![1000]);
+
+        core.reissue_ticket(1000, Some(digest));
+        assert_eq!(core.last_ticket_delivery(), Some(TicketDelivery::Delivered));
+        assert_eq!(*keyd.accepted_uids.lock().unwrap(), vec![1000, 1000]);
     }
 
     // @spec:AC-019

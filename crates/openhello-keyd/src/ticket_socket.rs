@@ -47,6 +47,17 @@ impl TicketSocket {
             .map_err(|e| failure("binding the ticket socket", &e.to_string(), &[]))?;
         std::fs::set_permissions(&config.path, std::fs::Permissions::from_mode(0o600))
             .map_err(|e| failure("securing the ticket socket", &e.to_string(), &[]))?;
+        // keyd runs as root, but openhellod (the only allowed peer) no longer does; a root:root,
+        // 0600 socket file would deny its connect() outright, before peer_allowed() ever runs.
+        // Best-effort: without CAP_CHOWN (a dev/test run, or a misconfigured unit) this just
+        // warns, matching this codebase's other non-fatal ownership setup (e.g. postinstall.sh).
+        if let Err(e) = std::os::unix::fs::chown(&config.path, Some(config.allowed_uid), None) {
+            log(
+                Level::Warn,
+                "ticket-socket-chown-failed",
+                &[("reason", Value::Reason(e.to_string()))],
+            );
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
             let stop = stop.clone();
@@ -194,4 +205,43 @@ fn peer_credentials(stream: &UnixStream) -> Option<(u32, i32)> {
         )
     };
     (rc == 0).then_some((cred.uid, cred.pid))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn my_uid() -> u32 {
+        unsafe { libc::getuid() }
+    }
+
+    fn config(allowed_uid: u32, expected_exe: Option<PathBuf>) -> TicketSocketConfig {
+        TicketSocketConfig {
+            path: "/unused".into(),
+            allowed_uid,
+            expected_exe,
+        }
+    }
+
+    #[test]
+    // @spec:AC-127
+    fn a_peer_whose_uid_is_not_openhellod_is_refused() {
+        let (server, _client) = UnixStream::pair().unwrap();
+        assert!(!peer_allowed(&server, &config(my_uid() + 1, None)));
+    }
+
+    #[test]
+    // @spec:AC-127
+    fn a_peer_whose_uid_matches_openhellod_is_allowed() {
+        let (server, _client) = UnixStream::pair().unwrap();
+        assert!(peer_allowed(&server, &config(my_uid(), None)));
+    }
+
+    #[test]
+    // @spec:AC-127
+    fn an_unexpected_executable_is_refused_even_with_a_matching_uid() {
+        let (server, _client) = UnixStream::pair().unwrap();
+        let config = config(my_uid(), Some("/nonexistent/openhellod".into()));
+        assert!(!peer_allowed(&server, &config));
+    }
 }

@@ -457,7 +457,8 @@ fn enable_without_services_inserts_before_pam_unix_in_the_debian_common_auth() {
     let tree = debian();
     tree.pam(&["enable"]).0.unwrap();
     let after = tree.read("common-auth");
-    let ours = after.find(COMMON_LINE).unwrap();
+    let our_debian_line = "auth [success=3 default=ignore] pam_openhello.so";
+    let ours = after.find(our_debian_line).unwrap();
     assert!(
         ours < after
             .find("auth\t[success=2 default=ignore]\tpam_unix.so nullok")
@@ -467,7 +468,7 @@ fn enable_without_services_inserts_before_pam_unix_in_the_debian_common_auth() {
     assert!(after.ends_with(&format!("pam_permit.so\n{CAPTURE_LINE}\n")), "{after}");
     assert_eq!(
         after
-            .replacen(&format!("{COMMON_LINE}\n"), "", 1)
+            .replacen(&format!("{our_debian_line}\n"), "", 1)
             .replacen(&format!("{CAPTURE_LINE}\n"), "", 1),
         DEBIAN_COMMON_AUTH
     );
@@ -482,9 +483,11 @@ fn enable_without_services_handles_the_auth_include_layouts() {
         tree.put("sudo", sudo);
         fs::write(tree.vendor("system-auth"), stack).unwrap();
         tree.pam(&["enable", "--arg", "debug"]).0.unwrap();
+        let preauth = "auth      required  pam_faillock.so preauth\n";
+        let rest = stack.strip_prefix(preauth).unwrap();
         assert_eq!(
             tree.read("system-auth"),
-            format!("{COMMON_LINE} debug\n{stack}{CAPTURE_LINE} debug\n")
+            format!("{preauth}auth [success=2 default=ignore] pam_openhello.so debug\n{rest}{CAPTURE_LINE} debug\n")
         );
         assert_eq!(tree.read("sudo"), sudo);
         assert_eq!(
@@ -561,7 +564,9 @@ fn a_shared_stack_that_includes_the_sudo_stack_is_not_enabled_twice() {
     tree.put("system-remote-login", "auth include system-login\n");
     tree.pam(&["enable"]).0.unwrap();
     assert_eq!(tree.read("system-login"), system_login);
-    assert!(tree.read("system-auth").contains(COMMON_LINE));
+    assert!(tree
+        .read("system-auth")
+        .contains("auth [success=2 default=ignore] pam_openhello.so"));
 }
 
 // @covers:AC-027-pam-common-stack
@@ -829,18 +834,22 @@ fn enable_places_the_capture_line_after_the_last_auth_line_of_each_layout() {
     let tree = debian();
     tree.pam(&["enable"]).0.unwrap();
     let rules = auth_rules(&tree.read("common-auth"));
-    assert_eq!(rules.first().map(String::as_str), Some(COMMON_LINE));
+    assert_eq!(
+        rules.first().map(String::as_str),
+        Some("auth [success=3 default=ignore] pam_openhello.so")
+    );
     assert_eq!(rules.last().map(String::as_str), Some(CAPTURE_LINE));
     assert_eq!(rules[rules.len() - 2], "auth required pam_permit.so");
 
     let tree = arch();
     tree.pam(&["enable", "--arg", "debug"]).0.unwrap();
+    let pam_unix_line = "auth       [success=1 default=bad]     pam_unix.so          try_first_pass nullok\n";
     assert_eq!(
         tree.read("system-auth"),
         ARCH_SYSTEM_AUTH
             .replacen(
-                "\nauth ",
-                &format!("\n{COMMON_LINE} debug\nauth "),
+                pam_unix_line,
+                &format!("auth [success=2 default=ignore] pam_openhello.so debug\n{pam_unix_line}"),
                 1
             )
             .replacen(
@@ -866,7 +875,7 @@ fn enable_appends_the_capture_line_to_a_stack_without_trailing_newline() {
     tree.pam(&["enable"]).0.unwrap();
     assert_eq!(
         tree.read("system-auth"),
-        format!("{COMMON_LINE}\nauth required pam_unix.so\n{CAPTURE_LINE}\n")
+        format!("auth [success=1 default=ignore] pam_openhello.so\nauth required pam_unix.so\n{CAPTURE_LINE}\n")
     );
 }
 
@@ -977,4 +986,71 @@ fn upgrade_adds_the_capture_line_only_where_the_first_line_is_and_never_re_enabl
     result.unwrap();
     assert!(out.contains("nothing to upgrade"), "{out}");
     assert!(without_common.pam(&["upgrade", "sudo"]).0.is_err());
+}
+
+// @spec:AC-105
+#[test]
+fn face_line_runs_after_faillock_preauth_and_jumps_only_over_pam_unix() {
+    let tree = arch();
+    tree.pam(&["enable", "--arg", "debug"]).0.unwrap();
+    let rules = auth_rules(&tree.read("system-auth"));
+    let preauth_at = rules
+        .iter()
+        .position(|r| r.contains("pam_faillock.so") && r.contains("preauth"))
+        .unwrap();
+    let ours_at = rules
+        .iter()
+        .position(|r| r.starts_with("auth [success="))
+        .unwrap();
+    let pam_unix_at = rules.iter().position(|r| r.contains("pam_unix.so")).unwrap();
+    assert!(preauth_at < ours_at, "{rules:?}");
+    assert!(ours_at < pam_unix_at, "{rules:?}");
+    assert_eq!(rules[ours_at], "auth [success=2 default=ignore] pam_openhello.so debug");
+}
+
+const DEBIAN_COMMON_AUTH_WITH_SECOND_FACTOR: &str = "#\n# /etc/pam.d/common-auth - authentication settings common to all services\n#\n\n# here are the per-package modules (the \"Primary\" block)\nauth\t[success=2 default=ignore]\tpam_unix.so nullok\nauth\t[success=1 default=ignore]\tpam_sss.so use_first_pass\n# here's the fallback if no module succeeds\nauth\trequisite\t\t\tpam_deny.so\n# site-added second factor, required after the password check succeeds\nauth\trequired\t\t\tpam_google_authenticator.so\nauth\trequired\t\t\tpam_permit.so\n";
+
+// @spec:AC-106
+#[test]
+fn face_line_jumps_over_the_password_module_only_and_the_second_factor_still_runs() {
+    let tree = Tree::new();
+    tree.put("sudo", DEBIAN_SUDO);
+    tree.put("common-auth", DEBIAN_COMMON_AUTH_WITH_SECOND_FACTOR);
+    tree.pam(&["enable"]).0.unwrap();
+    let rules = auth_rules(&tree.read("common-auth"));
+    assert_eq!(rules[0], "auth [success=3 default=ignore] pam_openhello.so", "{rules:?}");
+    let pam_unix_at = rules.iter().position(|r| r.contains("pam_unix.so")).unwrap();
+    let second_factor_at = rules
+        .iter()
+        .position(|r| r.contains("pam_google_authenticator.so"))
+        .unwrap();
+    assert!(pam_unix_at > 0 && pam_unix_at < second_factor_at, "{rules:?}");
+    let landing = 0 + 1 + 3;
+    assert_eq!(
+        landing, second_factor_at,
+        "a face success must land exactly on the second factor, never skip past it: {rules:?}"
+    );
+}
+
+// @spec:AC-105 @spec:AC-106
+#[test]
+fn upgrade_moves_an_earlier_installed_face_line_from_the_top_to_after_faillock_preauth() {
+    let tree = arch();
+    tree.put("system-auth", &with_line(ARCH_SYSTEM_AUTH, "auth "));
+    let (result, out) = tree.pam(&["upgrade"]);
+    result.unwrap();
+    assert!(out.contains("moved the face line after the pre-checks"), "{out}");
+    let after = tree.read("system-auth");
+    let rules = auth_rules(&after);
+    let preauth_at = rules.iter().position(|r| r.contains("preauth")).unwrap();
+    let ours_at = rules.iter().position(|r| r.starts_with("auth [success=")).unwrap();
+    let pam_unix_at = rules.iter().position(|r| r.contains("pam_unix.so")).unwrap();
+    assert!(preauth_at < ours_at, "{rules:?}");
+    assert!(ours_at < pam_unix_at, "{rules:?}");
+    assert_eq!(rules[ours_at], "auth [success=2 default=ignore] pam_openhello.so");
+    assert!(after.contains(CAPTURE_LINE), "{after}");
+
+    let (_, again) = tree.pam(&["upgrade"]);
+    assert!(!again.contains("moved the face line"), "{again}");
+    assert_eq!(tree.read("system-auth"), after);
 }

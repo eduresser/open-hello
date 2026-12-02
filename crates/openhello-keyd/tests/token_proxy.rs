@@ -1,15 +1,18 @@
 mod support;
 
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use openhello_keyd::{
-    Protectors, TokenSocket, TokenSocketConfig, ATTRIBUTE_READ, ATTRIBUTE_SENSITIVE,
-    OP_TOKEN_ATTRIBUTES, OP_TOKEN_CLOSE, OP_TOKEN_FIND, OP_TOKEN_HELLO, OP_TOKEN_INFO,
-    OP_TOKEN_LOGIN, OP_TOKEN_OPEN, OP_TOKEN_SIGN, OP_TOKEN_SIGN_CHECK, TOKEN_BAD_HANDLE,
-    TOKEN_BAD_MECHANISM, TOKEN_BAD_REQUEST, TOKEN_NO_TOKEN, TOKEN_OK, TOKEN_PIN_INCORRECT,
-    TOKEN_REFUSED,
+    Protectors, TicketSocket, TicketSocketConfig, TokenSocket, TokenSocketConfig, ATTRIBUTE_READ,
+    ATTRIBUTE_SENSITIVE, OP_TICKET_KEY, OP_TOKEN_ATTRIBUTES, OP_TOKEN_CLOSE, OP_TOKEN_FIND,
+    OP_TOKEN_HELLO, OP_TOKEN_INFO, OP_TOKEN_LOGIN, OP_TOKEN_OPEN, OP_TOKEN_SIGN,
+    OP_TOKEN_SIGN_CHECK, STATUS_ACCEPTED, STATUS_REFUSED, TOKEN_BAD_HANDLE, TOKEN_BAD_MECHANISM,
+    TOKEN_BAD_REQUEST, TOKEN_NO_TOKEN, TOKEN_OK, TOKEN_PIN_INCORRECT, TOKEN_REFUSED,
 };
+use openhello_ticket::KEY_LEN;
 use p256::ecdsa::signature::hazmat::PrehashVerifier;
 use p256::ecdsa::{Signature, VerifyingKey};
 use support::{
@@ -455,4 +458,51 @@ fn a_connection_gets_three_pin_attempts() {
     assert!(client.send(OP_TOKEN_INFO, &[]).is_none());
     assert_eq!(rig.lockout_counter(), before + 3);
     rig.clear_lockout();
+}
+
+fn fetch_ticket_key(stream: &mut UnixStream) -> Option<Vec<u8>> {
+    stream.write_all(&[OP_TICKET_KEY, 0, 0]).ok()?;
+    let mut status = [0u8; 1];
+    stream.read_exact(&mut status).ok()?;
+    if status[0] != STATUS_ACCEPTED {
+        return None;
+    }
+    let mut key = vec![0u8; KEY_LEN];
+    stream.read_exact(&mut key).ok()?;
+    Some(key)
+}
+
+#[test]
+// @spec:AC-127
+fn only_the_peer_whose_uid_matches_openhellod_receives_the_ticket_key() {
+    let rig = rig();
+    let protectors = provisioned(&rig).clone();
+    let dir = tempfile::tempdir().unwrap();
+
+    let own = TicketSocket::bind(
+        protectors.clone(),
+        TicketSocketConfig {
+            path: dir.path().join("own.sock"),
+            allowed_uid: uid(),
+            expected_exe: None,
+        },
+    )
+    .unwrap();
+    let mut mine = UnixStream::connect(own.path()).unwrap();
+    let key = fetch_ticket_key(&mut mine).expect("the matching peer gets the key");
+    assert_eq!(key.len(), KEY_LEN);
+
+    let other = TicketSocket::bind(
+        protectors,
+        TicketSocketConfig {
+            path: dir.path().join("other.sock"),
+            allowed_uid: uid() + 1,
+            expected_exe: None,
+        },
+    )
+    .unwrap();
+    let mut not_mine = UnixStream::connect(other.path()).unwrap();
+    let mut status = [0u8; 1];
+    not_mine.read_exact(&mut status).unwrap();
+    assert_eq!(status, [STATUS_REFUSED]);
 }

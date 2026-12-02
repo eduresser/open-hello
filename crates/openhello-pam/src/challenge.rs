@@ -6,7 +6,7 @@ use std::time::Duration;
 use openhello_auth_proto::{
     auth_message, decode_public_key, public_key_file_name, request_payload, split_release_reply,
     CHALLENGE_LEN, MAX_PASSWORD_LEN, MAX_RELEASE_REPLY, OP_TOKEN_AUTH_RELEASE,
-    OP_TOKEN_SEAL_SECRET, SIGNATURE_LEN,
+    OP_TOKEN_SEAL_SECRET, RELEASE_NONE, RELEASE_SECRET, RELEASE_WITHHELD, SIGNATURE_LEN,
 };
 use p256::ecdsa::signature::hazmat::PrehashVerifier;
 use p256::ecdsa::{Signature, VerifyingKey};
@@ -25,9 +25,21 @@ pub enum SignError {
     Refused,
 }
 
+pub enum Released {
+    None,
+    Secret(Zeroizing<Vec<u8>>),
+    Withheld,
+}
+
 pub struct Signed {
     pub signature: [u8; SIGNATURE_LEN],
-    pub secret: Zeroizing<Vec<u8>>,
+    pub released: Released,
+}
+
+/// Digests the per-attempt PAM challenge for the `VerifyForSignIn` call, so the ticket it
+/// produces is bound to this request and cannot be spent by a concurrent one (AC-111).
+pub fn challenge_digest(challenge: &[u8; CHALLENGE_LEN]) -> [u8; openhello_ticket::CHALLENGE_DIGEST_LEN] {
+    openhello_ticket::challenge_digest(challenge)
 }
 
 pub fn random_challenge() -> Option<[u8; CHALLENGE_LEN]> {
@@ -109,10 +121,16 @@ fn connect_as(socket: &Path, uid: u32, timeout: Duration) -> Option<UnixStream> 
 }
 
 fn signed(body: &[u8]) -> Option<Signed> {
-    let (signature, secret) = split_release_reply(body)?;
+    let (signature, state, secret) = split_release_reply(body)?;
+    let released = match state {
+        RELEASE_NONE => Released::None,
+        RELEASE_SECRET => Released::Secret(Zeroizing::new(secret.to_vec())),
+        RELEASE_WITHHELD => Released::Withheld,
+        _ => return None,
+    };
     Some(Signed {
         signature: signature.try_into().ok()?,
-        secret: Zeroizing::new(secret.to_vec()),
+        released,
     })
 }
 
@@ -145,6 +163,17 @@ mod tests {
 
     fn signing_key(seed: u8) -> SigningKey {
         SigningKey::from_slice(&[seed; 32]).unwrap()
+    }
+
+    // @spec:AC-111
+    #[test]
+    fn challenge_digest_is_the_same_function_keyd_uses_to_check_it() {
+        let challenge = [0x5cu8; CHALLENGE_LEN];
+        assert_eq!(
+            challenge_digest(&challenge),
+            openhello_ticket::challenge_digest(&challenge)
+        );
+        assert_ne!(challenge_digest(&challenge), challenge_digest(&[0x5du8; CHALLENGE_LEN]));
     }
 
     fn sign(key: &SigningKey, uid: u32, service: &str, challenge: &[u8; 32]) -> Vec<u8> {
@@ -205,17 +234,29 @@ mod tests {
     }
 
     #[test]
-    fn a_release_reply_splits_into_the_signature_and_the_secret_and_rejects_bad_lengths() {
+    fn a_release_reply_splits_into_the_signature_and_the_release_outcome_and_rejects_bad_lengths() {
         let mut body = vec![9u8; SIGNATURE_LEN];
+        body.push(RELEASE_SECRET);
         body.extend_from_slice(&[0, 3]);
         body.extend_from_slice(b"pwd");
         let reply = signed(&body).unwrap();
         assert_eq!(reply.signature, [9u8; SIGNATURE_LEN]);
-        assert_eq!(reply.secret.as_slice(), b"pwd");
+        assert!(matches!(reply.released, Released::Secret(s) if s.as_slice() == b"pwd"));
         assert!(signed(&body[..body.len() - 1]).is_none());
         assert!(signed(&[9u8; SIGNATURE_LEN]).is_none());
-        let alone = signed(&[vec![9u8; SIGNATURE_LEN], vec![0, 0]].concat()).unwrap();
-        assert!(alone.secret.is_empty());
+
+        let mut none_body = vec![9u8; SIGNATURE_LEN];
+        none_body.push(RELEASE_NONE);
+        none_body.extend_from_slice(&[0, 0]);
+        assert!(matches!(signed(&none_body).unwrap().released, Released::None));
+
+        let mut withheld_body = vec![9u8; SIGNATURE_LEN];
+        withheld_body.push(RELEASE_WITHHELD);
+        withheld_body.extend_from_slice(&[0, 0]);
+        assert!(matches!(
+            signed(&withheld_body).unwrap().released,
+            Released::Withheld
+        ));
     }
 
     #[test]

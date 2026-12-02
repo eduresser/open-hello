@@ -15,7 +15,11 @@ pub const MAX_PASSWORD_LEN: usize = 512;
 
 pub const OP_TOKEN_AUTH_RELEASE: u8 = 12;
 pub const OP_TOKEN_SEAL_SECRET: u8 = 13;
-pub const MAX_RELEASE_REPLY: usize = SIGNATURE_LEN + 2 + MAX_PASSWORD_LEN;
+pub const MAX_RELEASE_REPLY: usize = SIGNATURE_LEN + 1 + 2 + MAX_PASSWORD_LEN;
+
+pub const RELEASE_NONE: u8 = 0;
+pub const RELEASE_SECRET: u8 = 1;
+pub const RELEASE_WITHHELD: u8 = 2;
 
 pub fn valid_service(service: &str) -> bool {
     !service.is_empty()
@@ -55,15 +59,34 @@ pub fn parse_request(payload: &[u8]) -> Option<(&str, [u8; CHALLENGE_LEN])> {
     Some((service, rest[len..].try_into().ok()?))
 }
 
-/// AUTH_RELEASE reply: the 64-byte signature, a big-endian u16 length, then that many secret bytes (0 when nothing is released).
-pub fn split_release_reply(body: &[u8]) -> Option<(&[u8], &[u8])> {
-    if body.len() < SIGNATURE_LEN + 2 {
+/// AUTH_RELEASE reply: the 64-byte signature, a release-state byte (RELEASE_NONE/RELEASE_SECRET/RELEASE_WITHHELD),
+/// a big-endian u16 length, then that many secret bytes (only non-zero for RELEASE_SECRET).
+pub fn split_release_reply(body: &[u8]) -> Option<(&[u8], u8, &[u8])> {
+    if body.len() < SIGNATURE_LEN + 1 + 2 {
         return None;
     }
     let (signature, rest) = body.split_at(SIGNATURE_LEN);
+    let (&state, rest) = rest.split_first()?;
     let len = usize::from(u16::from_be_bytes([rest[0], rest[1]]));
     let secret = &rest[2..];
-    (secret.len() == len && len <= MAX_PASSWORD_LEN).then_some((signature, secret))
+    if secret.len() != len || len > MAX_PASSWORD_LEN {
+        return None;
+    }
+    match state {
+        RELEASE_NONE | RELEASE_WITHHELD if len == 0 => Some((signature, state, secret)),
+        RELEASE_SECRET => Some((signature, state, secret)),
+        _ => None,
+    }
+}
+
+pub fn build_release_reply(signature: &[u8], state: u8, secret: &[u8]) -> Option<Vec<u8>> {
+    let len = u16::try_from(secret.len()).ok()?;
+    let mut reply = Vec::with_capacity(signature.len() + 1 + 2 + secret.len());
+    reply.extend_from_slice(signature);
+    reply.push(state);
+    reply.extend_from_slice(&len.to_be_bytes());
+    reply.extend_from_slice(secret);
+    Some(reply)
 }
 
 /// SEAL_SECRET payload: the big-endian u32 uid followed by the password bytes.
@@ -125,17 +148,24 @@ mod tests {
 
     #[test]
     fn release_reply_and_seal_payload_are_length_checked() {
-        let mut reply = vec![1u8; SIGNATURE_LEN];
-        reply.extend_from_slice(&3u16.to_be_bytes());
-        reply.extend_from_slice(b"pwd");
+        let reply = build_release_reply(&[1u8; SIGNATURE_LEN], RELEASE_SECRET, b"pwd").unwrap();
         assert_eq!(
             split_release_reply(&reply),
-            Some((&[1u8; SIGNATURE_LEN][..], &b"pwd"[..]))
+            Some((&[1u8; SIGNATURE_LEN][..], RELEASE_SECRET, &b"pwd"[..]))
         );
         assert!(split_release_reply(&reply[..reply.len() - 1]).is_none());
         assert!(split_release_reply(&reply[..SIGNATURE_LEN + 1]).is_none());
-        let empty = [vec![2u8; SIGNATURE_LEN], vec![0, 0]].concat();
-        assert_eq!(split_release_reply(&empty).unwrap().1, b"");
+        let none = build_release_reply(&[2u8; SIGNATURE_LEN], RELEASE_NONE, b"").unwrap();
+        assert_eq!(split_release_reply(&none).unwrap().2, b"");
+        let withheld = build_release_reply(&[3u8; SIGNATURE_LEN], RELEASE_WITHHELD, b"").unwrap();
+        assert_eq!(split_release_reply(&withheld).unwrap().1, RELEASE_WITHHELD);
+        assert!(
+            split_release_reply(
+                &build_release_reply(&[3u8; SIGNATURE_LEN], RELEASE_WITHHELD, b"pwd").unwrap()
+            )
+            .is_none(),
+            "a withheld reply never carries secret bytes"
+        );
 
         let payload = [1000u32.to_be_bytes().to_vec(), b"secret".to_vec()].concat();
         assert_eq!(split_seal_payload(&payload), Some((1000, &b"secret"[..])));

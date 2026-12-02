@@ -1,4 +1,7 @@
 use std::future::Future;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::collections::HashMap;
@@ -12,17 +15,18 @@ use zbus::message::Message;
 use zbus::names::ErrorName;
 use zbus::{fdo, interface, Connection};
 
+use crate::admin_helper;
 use crate::backends::DaemonError;
 use crate::core::Biometrics;
 use crate::logging::{Level, Logger, Value};
-use crate::polkit_admin::PolkitAdminStore;
-use crate::sudo_policy::{SudoPolicy, SudoPolicyStore};
+use crate::polkit::{PolkitClient, PolkitFuture};
 
 pub const BUS_NAME: &str = "io.openhello.Biometrics1";
 pub const OBJECT_PATH: &str = "/io/openhello/Biometrics1";
 // Lock screens re-run PAM every second while shown and drop an earlier success on each new run, so one process
-// keeps its face decision for this window instead of looping the camera or losing the unlock.
-pub const SIGN_IN_COOLDOWN: Duration = Duration::from_secs(60);
+// keeps its face decision for this window instead of looping the camera or losing the unlock; the decision is
+// still consumed on its first reuse (AC-110), so the window only bounds how late that one reuse can land.
+pub const SIGN_IN_COOLDOWN: Duration = Duration::from_secs(10);
 
 type ProcessKey = (u32, u64);
 
@@ -100,7 +104,109 @@ impl zbus::DBusError for ServiceError {
     }
 }
 
-const SWITCHED_POLICY: &str = "switched";
+const ADMIN_IO_TIMEOUT: Duration = Duration::from_secs(5);
+// CheckAuthorization blocks while the person types a password into the polkit dialog.
+const ADMIN_AUTH_TIMEOUT: Duration = Duration::from_secs(300);
+
+enum AdminOutcome {
+    Ok(String),
+    NotAdmin(String),
+    Failed(String),
+    Unavailable,
+}
+
+enum AuthOutcome {
+    Authorized,
+    Denied,
+    Failed(String),
+    Unavailable,
+}
+
+#[derive(Clone)]
+struct AdminClient {
+    path: PathBuf,
+}
+
+impl AdminClient {
+    fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    fn exchange(&self, op: u8, payload: &[u8], reply_timeout: Duration) -> Option<(u8, String)> {
+        let mut stream = UnixStream::connect(&self.path).ok()?;
+        let _ = stream.set_read_timeout(Some(reply_timeout));
+        let _ = stream.set_write_timeout(Some(ADMIN_IO_TIMEOUT));
+        let mut frame = vec![op];
+        frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        frame.extend_from_slice(payload);
+        stream.write_all(&frame).ok()?;
+        let mut header = [0u8; 3];
+        stream.read_exact(&mut header).ok()?;
+        let len = usize::from(u16::from_be_bytes([header[1], header[2]]));
+        let mut message = vec![0u8; len];
+        stream.read_exact(&mut message).ok()?;
+        Some((header[0], String::from_utf8_lossy(&message).into_owned()))
+    }
+
+    fn request(&self, op: u8, uid: u32) -> AdminOutcome {
+        let Some((status, message)) = self.exchange(op, &uid.to_be_bytes(), ADMIN_IO_TIMEOUT) else {
+            return AdminOutcome::Unavailable;
+        };
+        match status {
+            admin_helper::STATUS_OK => AdminOutcome::Ok(message),
+            admin_helper::STATUS_NOT_ADMIN => AdminOutcome::NotAdmin(message),
+            admin_helper::STATUS_FAILED => AdminOutcome::Failed(message),
+            _ => AdminOutcome::Unavailable,
+        }
+    }
+
+    fn check_authorization(&self, uid: u32, action_id: &str, bus_name: &str) -> AuthOutcome {
+        let mut payload = Vec::with_capacity(4 + 1 + action_id.len() + 1 + bus_name.len());
+        payload.extend_from_slice(&uid.to_be_bytes());
+        payload.push(action_id.len() as u8);
+        payload.extend_from_slice(action_id.as_bytes());
+        payload.push(bus_name.len() as u8);
+        payload.extend_from_slice(bus_name.as_bytes());
+        let Some((status, message)) = self.exchange(admin_helper::OP_CHECK_AUTH, &payload, ADMIN_AUTH_TIMEOUT) else {
+            return AuthOutcome::Unavailable;
+        };
+        match status {
+            admin_helper::STATUS_AUTHORIZED => AuthOutcome::Authorized,
+            admin_helper::STATUS_DENIED => AuthOutcome::Denied,
+            admin_helper::STATUS_FAILED => AuthOutcome::Failed(message),
+            _ => AuthOutcome::Unavailable,
+        }
+    }
+}
+
+pub struct AdminProxiedPolkit {
+    admin: AdminClient,
+}
+
+impl AdminProxiedPolkit {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { admin: AdminClient::new(path) }
+    }
+}
+
+impl PolkitClient for AdminProxiedPolkit {
+    fn is_authorized<'a>(&'a self, action_id: &'a str, bus_name: &'a str) -> PolkitFuture<'a> {
+        let admin = self.admin.clone();
+        let action_id = action_id.to_string();
+        let bus_name = bus_name.to_string();
+        Box::pin(async move {
+            // The target uid is only for the helper's own logging/parity with its other ops; by the
+            // time PolkitAuthorizer reaches the client, it has already enforced caller.uid == target_uid
+            // (or caller.uid == 0), and polkit's own decision depends only on bus_name, so 0 is inert here.
+            match blocking::unblock(move || admin.check_authorization(0, &action_id, &bus_name)).await {
+                AuthOutcome::Authorized => Ok(true),
+                AuthOutcome::Denied => Ok(false),
+                AuthOutcome::Failed(reason) => Err(reason),
+                AuthOutcome::Unavailable => Err("admin helper unavailable".to_string()),
+            }
+        })
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -160,9 +266,9 @@ pub struct Service {
     authorizer: Arc<dyn Authorizer>,
     logger: Logger,
     enrollment_owners: Arc<Mutex<HashMap<String, zbus::Task<()>>>>,
-    sudo: Arc<SudoPolicyStore>,
-    polkit_admin: Arc<PolkitAdminStore>,
+    admin: Arc<AdminClient>,
     sign_in_decisions: Arc<Mutex<HashMap<ProcessKey, Decision>>>,
+    sign_in_cooldown: Duration,
 }
 
 struct CallerWatch {
@@ -214,16 +320,29 @@ impl Service {
             authorizer,
             logger,
             enrollment_owners: Arc::default(),
-            sudo: Arc::new(SudoPolicyStore::system()),
-            polkit_admin: Arc::new(PolkitAdminStore::system()),
+            admin: Arc::new(AdminClient::new(admin_helper::DEFAULT_SOCKET)),
             sign_in_decisions: Arc::default(),
+            sign_in_cooldown: SIGN_IN_COOLDOWN,
         }
+    }
+
+    pub fn with_sign_in_cooldown(mut self, cooldown: Duration) -> Self {
+        self.sign_in_cooldown = cooldown;
+        self
     }
 
     fn recent_decision(&self, process: ProcessKey, uid: u32) -> Option<bool> {
         let mut decisions = self.sign_in_decisions.lock().ok()?;
-        decisions.retain(|_, decision| decision.at.elapsed() < SIGN_IN_COOLDOWN);
-        decisions.get(&process).filter(|decision| decision.uid == uid).map(|decision| decision.matched)
+        let cooldown = self.sign_in_cooldown;
+        decisions.retain(|_, decision| decision.at.elapsed() < cooldown);
+        match decisions.get(&process) {
+            Some(decision) if decision.uid == uid => {
+                let matched = decision.matched;
+                decisions.remove(&process);
+                Some(matched)
+            }
+            _ => None,
+        }
     }
 
     fn remember_decision(&self, process: ProcessKey, uid: u32, matched: bool) {
@@ -232,33 +351,36 @@ impl Service {
         }
     }
 
-    async fn verify_caller(&self, uid: u32, conn: &Connection, header: &Header<'_>) -> Result<bool, ServiceError> {
+    async fn verify_caller(
+        &self,
+        uid: u32,
+        challenge: Option<[u8; openhello_ticket::CHALLENGE_DIGEST_LEN]>,
+        conn: &Connection,
+        header: &Header<'_>,
+    ) -> Result<bool, ServiceError> {
         let watch = CallerWatch::start(conn, header).await;
         let gone = watch.flag();
-        self.with_core(move |core| core.verify_cancellable(uid, &|| gone.load(Ordering::SeqCst))).await
+        self.with_core(move |core| core.verify_cancellable(uid, challenge, &|| gone.load(Ordering::SeqCst))).await
     }
 
-    pub fn with_polkit_admin(mut self, store: PolkitAdminStore) -> Self {
-        self.polkit_admin = Arc::new(store);
-        self
-    }
-
-    pub fn with_sudo_policy(mut self, store: SudoPolicyStore) -> Self {
-        self.sudo = Arc::new(store);
+    pub fn with_admin_socket(mut self, path: impl Into<PathBuf>) -> Self {
+        self.admin = Arc::new(AdminClient::new(path));
         self
     }
 
     async fn restore_sudo_policy(&self, uid: u32) {
-        let (store, admin) = (self.sudo.clone(), self.polkit_admin.clone());
-        let restored = blocking::unblock(move || {
-            let sudo = store.restore(uid);
-            let polkit = admin.restore(uid);
-            Ok(sudo? | polkit?)
-        });
-        match restored.await {
-            Ok(true) => self.logger.log(Level::Info, "sudo-policy-restored", &[("uid", Value::Uid(uid))]),
-            Ok(false) => {}
-            Err(reason) => self.logger.log(Level::Warn, "sudo-policy-restore-failed", &[("uid", Value::Uid(uid)), ("reason", Value::Reason(reason))]),
+        let admin = self.admin.clone();
+        match blocking::unblock(move || admin.request(admin_helper::OP_RESTORE, uid)).await {
+            AdminOutcome::Ok(_) => {
+                self.logger.log(Level::Info, "sudo-policy-restored", &[("uid", Value::Uid(uid))]);
+            }
+            AdminOutcome::Failed(reason) => {
+                self.logger.log(Level::Warn, "sudo-policy-restore-failed", &[("uid", Value::Uid(uid)), ("reason", Value::Reason(reason))]);
+            }
+            AdminOutcome::Unavailable => {
+                self.logger.log(Level::Warn, "sudo-policy-restore-failed", &[("uid", Value::Uid(uid)), ("reason", Value::Reason("admin helper unavailable".into()))]);
+            }
+            AdminOutcome::NotAdmin(_) => {}
         }
     }
 
@@ -301,6 +423,28 @@ impl Service {
             &[("action", Value::Label("get-status")), ("caller_uid", Value::Uid(caller.uid)), ("target_uid", Value::Uid(target_uid))],
         );
         Err(fdo::Error::AuthFailed(format!("uid {} may not read the status of uid {target_uid}", caller.uid)))
+    }
+
+    async fn authorize_own_uid_for(&self, conn: &Connection, header: &Header<'_>, target_uid: u32, action: &'static str) -> fdo::Result<()> {
+        let caller = resolve_caller(conn, header).await?;
+        if caller.uid == 0 || caller.uid == target_uid {
+            return Ok(());
+        }
+        self.logger.log(
+            Level::Warn,
+            "authorization-refused",
+            &[("action", Value::Label(action)), ("caller_uid", Value::Uid(caller.uid)), ("target_uid", Value::Uid(target_uid))],
+        );
+        Err(fdo::Error::AuthFailed(format!("uid {} may not run a face check for uid {target_uid}", caller.uid)))
+    }
+
+    async fn authorize_root_only(&self, conn: &Connection, header: &Header<'_>, action: &'static str) -> fdo::Result<()> {
+        let caller = resolve_caller(conn, header).await?;
+        if caller.uid == 0 {
+            return Ok(());
+        }
+        self.logger.log(Level::Warn, "authorization-refused", &[("action", Value::Label(action)), ("caller_uid", Value::Uid(caller.uid))]);
+        Err(fdo::Error::AuthFailed(format!("uid {} may not {action}", caller.uid)))
     }
 
     async fn discard_when_owner_leaves(&self, conn: &Connection, header: &Header<'_>, handle: &str) {
@@ -473,21 +617,31 @@ impl Service {
         #[zbus(connection)] conn: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> Result<bool, ServiceError> {
-        self.verify_caller(uid, conn, &header).await
+        self.authorize_own_uid_for(conn, &header, uid, "run a face check").await?;
+        self.verify_caller(uid, None, conn, &header).await
     }
 
     async fn verify_for_sign_in(
         &self,
         uid: u32,
+        challenge_digest: Vec<u8>,
         #[zbus(connection)] conn: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> Result<bool, ServiceError> {
+        self.authorize_own_uid_for(conn, &header, uid, "run a face check").await?;
+        let challenge_digest: [u8; openhello_ticket::CHALLENGE_DIGEST_LEN] =
+            challenge_digest.try_into().map_err(|_| {
+                ServiceError::from(fdo::Error::InvalidArgs(format!(
+                    "challenge digest must be {} bytes",
+                    openhello_ticket::CHALLENGE_DIGEST_LEN
+                )))
+            })?;
         let process = caller_process(conn, &header).await;
         match process.and_then(|p| self.recent_decision(p, uid)) {
             Some(true) => {
                 self.logger.log(Level::Info, "sign-in-match-reused", &[("uid", Value::Uid(uid))]);
                 self.with_core(move |core| {
-                    core.reissue_ticket(uid);
+                    core.reissue_ticket(uid, Some(challenge_digest));
                     Ok(())
                 })
                 .await?;
@@ -499,7 +653,7 @@ impl Service {
             }
             None => {}
         }
-        let verdict = self.verify_caller(uid, conn, &header).await?;
+        let verdict = self.verify_caller(uid, Some(challenge_digest), conn, &header).await?;
         if let Some(process) = process {
             self.remember_decision(process, uid, verdict);
         }
@@ -511,6 +665,7 @@ impl Service {
         #[zbus(connection)] conn: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> Result<(bool, u32), ServiceError> {
+        self.authorize_root_only(conn, &header, "ask who is in front of the camera").await?;
         let watch = CallerWatch::start(conn, &header).await;
         let gone = watch.flag();
         let matched = self.with_core(move |core| core.identify_cancellable(&|| gone.load(Ordering::SeqCst))).await?;
@@ -524,8 +679,9 @@ impl Service {
         #[zbus(header)] header: Header<'_>,
     ) -> Result<bool, ServiceError> {
         self.authorize(conn, &header, Action::Purge, uid).await?;
-        self.with_core(move |core| core.purge(uid)).await?;
+        let purged = self.with_core(move |core| core.purge(uid)).await;
         self.restore_sudo_policy(uid).await;
+        purged?;
         Ok(true)
     }
 
@@ -536,13 +692,11 @@ impl Service {
         #[zbus(header)] header: Header<'_>,
     ) -> Result<String, ServiceError> {
         self.authorize_own_uid(conn, &header, uid).await?;
-        let store = self.sudo.clone();
-        Ok(blocking::unblock(move || match store.detect(uid) {
-            SudoPolicy::OwnPassword if store.is_switched(uid) => SWITCHED_POLICY,
-            policy => policy.as_str(),
+        let admin = self.admin.clone();
+        Ok(match blocking::unblock(move || admin.request(admin_helper::OP_STATUS, uid)).await {
+            AdminOutcome::Ok(policy) => policy,
+            _ => "unavailable".to_string(),
         })
-        .await
-        .into())
     }
 
     async fn restore_root_password_for_sudo(
@@ -552,19 +706,18 @@ impl Service {
         #[zbus(header)] header: Header<'_>,
     ) -> Result<String, ServiceError> {
         self.authorize(conn, &header, Action::SudoRootPassword, uid).await?;
-        let (store, admin) = (self.sudo.clone(), self.polkit_admin.clone());
-        let restored = blocking::unblock(move || {
-            store.restore(uid)?;
-            admin.restore(uid)?;
-            Ok::<_, String>(store.detect(uid))
-        });
-        match restored.await {
-            Ok(policy) => {
-                self.logger.log(Level::Info, "sudo-policy-restored", &[("uid", Value::Uid(uid)), ("policy", Value::Label(policy.as_str()))]);
-                Ok(policy.as_str().into())
+        let admin = self.admin.clone();
+        match blocking::unblock(move || admin.request(admin_helper::OP_RESTORE, uid)).await {
+            AdminOutcome::Ok(policy) => {
+                self.logger.log(Level::Info, "sudo-policy-restored", &[("uid", Value::Uid(uid)), ("policy", Value::Reason(policy.clone()))]);
+                Ok(policy)
             }
-            Err(reason) => {
+            AdminOutcome::Failed(reason) | AdminOutcome::NotAdmin(reason) => {
                 self.logger.log(Level::Error, "sudo-policy-restore-failed", &[("uid", Value::Uid(uid)), ("reason", Value::Reason(reason))]);
+                Err(fdo::Error::Failed("sudo could not be changed; check the service logs".into()).into())
+            }
+            AdminOutcome::Unavailable => {
+                self.logger.log(Level::Error, "sudo-policy-restore-failed", &[("uid", Value::Uid(uid)), ("reason", Value::Reason("admin helper unavailable".into()))]);
                 Err(fdo::Error::Failed("sudo could not be changed; check the service logs".into()).into())
             }
         }
@@ -577,20 +730,22 @@ impl Service {
         #[zbus(header)] header: Header<'_>,
     ) -> Result<String, ServiceError> {
         self.authorize(conn, &header, Action::SudoOwnPassword, uid).await?;
-        let (store, admin) = (self.sudo.clone(), self.polkit_admin.clone());
-        let switched = blocking::unblock(move || {
-            let before = store.detect(uid);
-            let policy = store.use_own_password(uid)?;
-            admin.use_own_identity(uid, before != SudoPolicy::OwnPassword)?;
-            Ok::<_, String>(policy)
-        });
-        match switched.await {
-            Ok(policy) => {
-                self.logger.log(Level::Info, "sudo-policy-changed", &[("uid", Value::Uid(uid)), ("policy", Value::Label(policy.as_str()))]);
-                Ok(policy.as_str().into())
+        let admin = self.admin.clone();
+        match blocking::unblock(move || admin.request(admin_helper::OP_USE_OWN, uid)).await {
+            AdminOutcome::Ok(policy) => {
+                self.logger.log(Level::Info, "sudo-policy-changed", &[("uid", Value::Uid(uid)), ("policy", Value::Reason(policy.clone()))]);
+                Ok(policy)
             }
-            Err(reason) => {
+            AdminOutcome::NotAdmin(_) => {
+                self.logger.log(Level::Warn, "sudo-policy-not-administrator", &[("uid", Value::Uid(uid))]);
+                Err(fdo::Error::AuthFailed("this account is not an administrator".into()).into())
+            }
+            AdminOutcome::Failed(reason) => {
                 self.logger.log(Level::Error, "sudo-policy-change-failed", &[("uid", Value::Uid(uid)), ("reason", Value::Reason(reason))]);
+                Err(fdo::Error::Failed("sudo could not be changed; check the service logs".into()).into())
+            }
+            AdminOutcome::Unavailable => {
+                self.logger.log(Level::Error, "sudo-policy-change-failed", &[("uid", Value::Uid(uid)), ("reason", Value::Reason("admin helper unavailable".into()))]);
                 Err(fdo::Error::Failed("sudo could not be changed; check the service logs".into()).into())
             }
         }
@@ -608,5 +763,127 @@ impl Service {
     ) -> Result<bool, ServiceError> {
         self.authorize_own_uid(conn, &header, uid).await?;
         self.with_core(move |core| core.face_enrolled(uid)).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::admin_helper::{AdminHelperConfig, AdminHelperSocket};
+    use crate::polkit_admin::PolkitAdminStore;
+    use crate::sudo_policy::SudoPolicyStore;
+
+    use super::*;
+
+    fn my_uid() -> u32 {
+        unsafe { libc::getuid() }
+    }
+
+    // AdminHelperSocket's Drop reconnects to its socket path to wake its accept-loop thread, so the
+    // TempDir (which would delete that path) must be declared, and so dropped, after the socket.
+    fn helper(allowed_uid: u32) -> (tempfile::TempDir, AdminHelperSocket, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("admin.sock");
+        let sudo = Arc::new(SudoPolicyStore::new(dir.path().join("sudoers.d"), "/nonexistent/sudo", "/nonexistent/visudo"));
+        let admin = Arc::new(PolkitAdminStore::new(dir.path().join("rules.d")));
+        let config = AdminHelperConfig { path: socket.clone(), allowed_uid, expected_exe: None };
+        let helper = AdminHelperSocket::bind(sudo, admin, config).unwrap();
+        (dir, helper, socket)
+    }
+
+    #[test]
+    fn the_client_reports_unavailable_when_nothing_listens() {
+        let client = AdminClient::new("/nonexistent/openhello-admin-test.sock");
+        assert!(matches!(client.request(admin_helper::OP_STATUS, 1000), AdminOutcome::Unavailable));
+    }
+
+    #[test]
+    fn status_and_a_non_administrator_use_own_round_trip_through_the_real_helper_socket() {
+        let (_dir, _helper, socket) = helper(my_uid());
+        let client = AdminClient::new(socket);
+        match client.request(admin_helper::OP_STATUS, my_uid()) {
+            AdminOutcome::Ok(policy) => assert_eq!(policy, "unavailable"),
+            _ => panic!("expected the helper to report an unavailable sudo policy"),
+        }
+        match client.request(admin_helper::OP_USE_OWN, my_uid()) {
+            AdminOutcome::NotAdmin(reason) => assert_eq!(reason, "this account is not an administrator"),
+            _ => panic!("expected the helper to refuse a non-administrator"),
+        }
+    }
+
+    // @spec:AC-125
+    #[test]
+    fn a_peer_whose_uid_the_helper_does_not_expect_gets_nothing_back() {
+        let (_dir, _helper, socket) = helper(my_uid() + 1);
+        let client = AdminClient::new(socket);
+        assert!(matches!(client.request(admin_helper::OP_STATUS, my_uid()), AdminOutcome::Unavailable));
+    }
+
+    fn fake_admin_server(status: u8, message: &'static [u8]) -> (tempfile::TempDir, PathBuf) {
+        fake_admin_server_after(Duration::ZERO, status, message)
+    }
+
+    fn fake_admin_server_after(delay: Duration, status: u8, message: &'static [u8]) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("admin.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut header = [0u8; 3];
+                if stream.read_exact(&mut header).is_ok() {
+                    let len = usize::from(u16::from_be_bytes([header[1], header[2]]));
+                    let mut payload = vec![0u8; len];
+                    let _ = stream.read_exact(&mut payload);
+                    std::thread::sleep(delay);
+                    let mut reply = vec![status];
+                    reply.extend_from_slice(&(message.len() as u16).to_be_bytes());
+                    reply.extend_from_slice(message);
+                    let _ = stream.write_all(&reply);
+                }
+            }
+        });
+        (dir, socket)
+    }
+
+    // @spec:AC-160
+    #[test]
+    fn admin_proxied_polkit_maps_a_real_polkit_decision_through_the_admin_helper_wire_protocol() {
+        let (_dir, socket) = fake_admin_server(admin_helper::STATUS_AUTHORIZED, b"");
+        let client = AdminProxiedPolkit::new(socket);
+        let result = async_io::block_on(client.is_authorized("io.openhello.biometrics.purge", ":1.9"));
+        assert_eq!(result, Ok(true));
+    }
+
+    // @spec:AC-160
+    #[test]
+    fn a_password_typed_slower_than_the_admin_io_timeout_still_authorizes() {
+        let (_dir, socket) = fake_admin_server_after(ADMIN_IO_TIMEOUT + Duration::from_secs(1), admin_helper::STATUS_AUTHORIZED, b"");
+        let client = AdminProxiedPolkit::new(socket);
+        let result = async_io::block_on(client.is_authorized("io.openhello.biometrics.enroll-begin", ":1.9"));
+        assert_eq!(result, Ok(true));
+    }
+
+    #[test]
+    fn admin_proxied_polkit_maps_denied_to_ok_false() {
+        let (_dir, socket) = fake_admin_server(admin_helper::STATUS_DENIED, b"");
+        let client = AdminProxiedPolkit::new(socket);
+        let result = async_io::block_on(client.is_authorized("io.openhello.biometrics.enroll-begin", ":1.9"));
+        assert_eq!(result, Ok(false));
+    }
+
+    #[test]
+    fn admin_proxied_polkit_maps_failed_to_an_error_carrying_the_reason() {
+        let (_dir, socket) = fake_admin_server(admin_helper::STATUS_FAILED, b"polkit unreachable");
+        let client = AdminProxiedPolkit::new(socket);
+        let result = async_io::block_on(client.is_authorized("io.openhello.biometrics.enroll-begin", ":1.9"));
+        assert_eq!(result, Err("polkit unreachable".to_string()));
+    }
+
+    #[test]
+    fn admin_proxied_polkit_reports_unavailable_when_nothing_listens() {
+        let client = AdminProxiedPolkit::new("/nonexistent/openhello-admin-test.sock");
+        let result = async_io::block_on(client.is_authorized("io.openhello.biometrics.enroll-begin", ":1.9"));
+        assert!(result.is_err());
     }
 }

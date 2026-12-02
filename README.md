@@ -139,6 +139,8 @@ flowchart TD
 - Without the hardware isolation of Windows ("Enhanced Sign-in Security"), the anti-spoofing is weaker than Windows Hello's.
 - Fingerprint stays with the system's native `fprintd`; open-hello handles face only.
 - Graphical login through a display-manager greeter is not yet in scope.
+- A program already running as the signed-in user can trigger `sudo` while that user is in front of the camera, and the face would authorize it; this is the same limitation Windows Hello has, and OpenHello does not ask for an extra gesture to confirm intent. The face is refused for another user's account, a remote session (SSH), and any PAM service not on the explicit allow list.
+- On openSUSE (pam-config) and Fedora (authselect), the face line lives outside the password module's own managed stack file, so it cannot be scoped to skip only the password module there. If an administrator later adds `pam_faillock` preauth or a second authentication factor inside that managed file, a face success would skip it too. This is unchanged from before this feature, not worsened.
 
 ## Repository layout
 

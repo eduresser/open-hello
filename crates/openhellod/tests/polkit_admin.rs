@@ -13,14 +13,14 @@ fn my_name() -> String {
 }
 
 #[test]
-fn the_rule_makes_only_that_user_their_own_administrator_and_can_keep_root_as_a_choice() {
+fn the_rule_makes_only_that_user_and_uid_their_own_administrator_and_can_keep_root_as_a_choice() {
     assert_eq!(
-        admin_rule("ana", false),
-        "polkit.addAdminRule(function(action, subject) {\n    if (subject.user == \"ana\") {\n        return [\"unix-user:ana\"];\n    }\n});\n"
+        admin_rule("ana", 1000, false),
+        "polkit.addAdminRule(function(action, subject) {\n    if (subject.user == \"ana\" && polkit.spawn([\"id\", \"-u\", \"ana\"]).trim() == \"1000\") {\n        return [\"unix-user:ana\"];\n    }\n});\n"
     );
     assert_eq!(
-        admin_rule("ana", true),
-        "polkit.addAdminRule(function(action, subject) {\n    if (subject.user == \"ana\") {\n        return [\"unix-user:ana\", \"unix-user:0\"];\n    }\n});\n"
+        admin_rule("ana", 1000, true),
+        "polkit.addAdminRule(function(action, subject) {\n    if (subject.user == \"ana\" && polkit.spawn([\"id\", \"-u\", \"ana\"]).trim() == \"1000\") {\n        return [\"unix-user:ana\", \"unix-user:0\"];\n    }\n});\n"
     );
 }
 
@@ -33,7 +33,7 @@ fn the_rule_is_written_before_the_distro_default_readable_by_polkitd_and_removed
     store.use_own_identity(my_uid(), true).unwrap();
     store.use_own_identity(my_uid(), false).unwrap();
     let path = rules.join(format!("49-openhello-uid{}.rules", my_uid()));
-    assert_eq!(fs::read_to_string(&path).unwrap(), admin_rule(&my_name(), false));
+    assert_eq!(fs::read_to_string(&path).unwrap(), admin_rule(&my_name(), my_uid(), false));
     assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
     assert_eq!(fs::metadata(&rules).unwrap().permissions().mode() & 0o777, 0o755);
     assert_eq!(fs::read_dir(&rules).unwrap().count(), 1, "no staging file is left behind");
@@ -50,4 +50,27 @@ fn a_uid_without_an_account_gets_no_rule() {
     let error = store.use_own_identity(4_000_000_000, true).unwrap_err();
     assert!(error.contains("no plain user name"), "{error}");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+// @spec:AC-121
+#[test]
+fn the_rule_checks_both_name_and_uid_so_a_reused_name_with_a_different_uid_does_not_match() {
+    let rule = admin_rule("bob", 1001, false);
+    assert!(rule.contains("subject.user == \"bob\""));
+    assert!(rule.contains("polkit.spawn([\"id\", \"-u\", \"bob\"]).trim() == \"1001\""));
+}
+
+// @spec:AC-122
+#[test]
+fn prune_stale_removes_rules_whose_uid_no_longer_resolves_to_an_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let rules = dir.path().join("polkit-1/rules.d");
+    let store = PolkitAdminStore::new(&rules);
+    store.use_own_identity(my_uid(), false).unwrap();
+    fs::create_dir_all(&rules).unwrap();
+    let stale = rules.join("49-openhello-uid4000000000.rules");
+    fs::write(&stale, admin_rule("ghost", 4_000_000_000, false)).unwrap();
+    assert_eq!(store.prune_stale(), vec![4_000_000_000]);
+    assert!(!stale.exists());
+    assert!(store.is_own(my_uid()));
 }

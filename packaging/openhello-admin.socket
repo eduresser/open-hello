@@ -1,0 +1,13 @@
+[Unit]
+Description=open-hello admin helper socket
+
+[Socket]
+ListenStream=/run/openhello/admin.sock
+RuntimeDirectory=openhello
+RuntimeDirectoryMode=0755
+SocketMode=0660
+SocketGroup=openhello
+Accept=no
+
+[Install]
+WantedBy=sockets.target

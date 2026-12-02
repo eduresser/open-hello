@@ -219,7 +219,7 @@ impl Text {
             Text::SudoUseOwn => "Use my face for admin prompts",
             Text::SudoFailedPrefix => "Not changed: ",
             Text::SudoToggleOff => "sudo and pkexec ask for the root password.",
-            Text::SudoToggleOn => "sudo and pkexec accept your face or your own password.",
+            Text::SudoToggleOn => "This account is an administrator: sudo and pkexec accept your face or your own password.",
         }
     }
 }
