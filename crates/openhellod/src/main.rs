@@ -59,7 +59,14 @@ fn command_line() -> Vec<String> {
     args
 }
 
+fn disable_core_dumps() {
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+    }
+}
+
 fn main() -> ExitCode {
+    disable_core_dumps();
     let config = match Config::parse(command_line()) {
         Ok(config) => config,
         Err(problem) => {
