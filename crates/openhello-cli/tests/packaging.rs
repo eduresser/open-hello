@@ -578,6 +578,8 @@ fn the_release_refuses_to_publish_unsigned_packages_and_opensuse_installs_withou
     let workflow = fs::read_to_string(repo().join(".github/workflows/release.yml")).unwrap();
     assert!(workflow.contains("refusing to release unsigned packages"));
     assert!(!workflow.contains("--allow-unsigned-rpm"));
+    assert!(workflow.contains("signed with a key other than the one in KEYS"));
+    assert!(!fs::read_to_string(repo().join("README.md")).unwrap().contains("--allow-unsigned-rpm"));
     let nfpm = fs::read_to_string(repo().join("packaging/nfpm.yaml")).unwrap();
     assert_eq!(nfpm.matches("key_file: ${OPENHELLO_SIGNING_KEY}").count(), 2);
 }
