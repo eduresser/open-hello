@@ -26,7 +26,7 @@
 - Notes: move the pkcs11 subject map under /etc/openhello/auth; identify openhellod by cgroup or SO_PEERPIDFD, or pass the key by LoadCredential; LimitCORE=0 and PR_SET_DUMPABLE=0 in both daemons. Runs after T-102 (shared unit files).
 - Effort: high
 
-## T-104 — SELinux: connect only to keyd's socket [pending]
+## T-104 — SELinux: connect only to keyd's socket [done]
 - Refs: US-037, AC-129
 - Files: packaging/selinux/openhello.cil, crates/openhello-cli/tests/packaging.rs
 - Notes: define openhello_var_run_t with a file transition for /run/openhello; test on the owner's openSUSE (polkit helper memory).

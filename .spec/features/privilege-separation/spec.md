@@ -125,3 +125,4 @@ As the owner, I want the daemon that parses camera frames to run with as little 
 | ID | Question | Status | Answer |
 |---|---|---|---|
 | Q-009 | Should package installation still grant the installing administrator automatically, or only through the window switch? | answered | Automatic, but only for a full administrator (owner, 2026-12-01). Matches Windows: only members of Administrators elevate with their own credential; a standard user needs an administrator's credentials. Keeps the openSUSE fix (sudo/pkexec asking for root) working with no extra step |
+| Q-015 | T-104 found that scoping `connectto` to keyd specifically (instead of the broad `unconfined_service_t`) needs a dedicated SELinux domain for keyd, which needs labeling its binary's exec context in `packaging/nfpm.yaml` (outside T-104's scope). Worth a follow-up task now, or accept as a known, not-worsened limitation? | open | — |
