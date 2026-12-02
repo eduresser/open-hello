@@ -302,9 +302,39 @@ fn the_packaged_selinux_module_only_widens_the_polkit_helper_and_login_manager_d
     let rules: Vec<&str> = module.lines().filter(|l| !l.trim().is_empty() && !l.starts_with(';')).collect();
     assert!(!rules.is_empty());
     for rule in rules {
-        assert!(rule.starts_with("(allow policykit_auth_t ") || rule.starts_with("(allow xdm_t "), "{rule}");
+        let is_allow = rule.starts_with("(allow policykit_auth_t ") || rule.starts_with("(allow xdm_t ");
+        let is_type_decl = rule.starts_with("(type openhello_var_run_t")
+            || rule.starts_with("(roletype object_r openhello_var_run_t")
+            || rule.starts_with("(typeattributeset ")
+            || rule.starts_with("(filecon ");
+        assert!(is_allow || is_type_decl, "{rule}");
     }
     assert!(packaged_destinations().contains(&"/usr/share/openhello/selinux/openhello.cil".to_string()));
+}
+
+// @spec:AC-129
+#[test]
+fn the_polkit_helper_connects_only_to_keyds_own_socket_type_not_every_var_run_t_socket() {
+    let module = fs::read_to_string(repo().join("packaging/selinux/openhello.cil")).unwrap();
+
+    assert!(module.contains("(type openhello_var_run_t)"), "{module}");
+    assert!(
+        module.contains(r#"(filecon "/run/openhello(/.*)?" any (system_u object_r openhello_var_run_t"#),
+        "{module}"
+    );
+    assert!(
+        module.contains("(allow policykit_auth_t openhello_var_run_t (dir (getattr open search)))"),
+        "{module}"
+    );
+    assert!(
+        module.contains("(allow policykit_auth_t openhello_var_run_t (sock_file (getattr write)))"),
+        "{module}"
+    );
+
+    // the generic var_run_t grant for the polkit helper's dir/sock_file access is gone: only
+    // keyd's own runtime directory type is reachable now.
+    assert!(!module.contains("(allow policykit_auth_t var_run_t (dir"), "{module}");
+    assert!(!module.contains("(allow policykit_auth_t var_run_t (sock_file"), "{module}");
 }
 
 // @spec:AC-120

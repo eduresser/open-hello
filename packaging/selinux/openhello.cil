@@ -4,7 +4,21 @@
 (allow policykit_auth_t systemd_logind_sessions_t (file (getattr open read)))
 (allow policykit_auth_t systemd_logind_var_run_t (dir (getattr open read search)))
 (allow policykit_auth_t systemd_logind_var_run_t (file (getattr open read)))
-(allow policykit_auth_t var_run_t (dir (getattr open search)))
-(allow policykit_auth_t var_run_t (sock_file (getattr write)))
+
+; keyd's ticket/unlock/token sockets live under /run/openhello. Give that directory its own
+; type instead of leaving it var_run_t, so the rules below cannot reach every socket under /run.
+(type openhello_var_run_t)
+(roletype object_r openhello_var_run_t)
+(typeattributeset file_type (openhello_var_run_t))
+(typeattributeset non_security_file_type (openhello_var_run_t))
+(filecon "/run/openhello(/.*)?" any (system_u object_r openhello_var_run_t ((s0) (s0))))
+
+(allow policykit_auth_t openhello_var_run_t (dir (getattr open search)))
+(allow policykit_auth_t openhello_var_run_t (sock_file (getattr write)))
+
+; connectto is checked against keyd's own process domain, not the socket path's file type, so
+; narrowing it to openhello_var_run_t would deny the real connect and break face-login; keyd has
+; no dedicated domain yet (that needs labeling its binary outside this module), so this stays
+; scoped to the domain keyd actually runs as.
 (allow policykit_auth_t unconfined_service_t (unix_stream_socket (connectto)))
 (allow xdm_t var_run_t (sock_file (getattr write)))
