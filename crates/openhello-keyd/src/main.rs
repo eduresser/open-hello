@@ -136,6 +136,14 @@ mod tests {
     use super::*;
 
     #[test]
+    // @spec:AC-128
+    fn disabling_core_dumps_clears_the_process_dumpable_flag() {
+        disable_core_dumps();
+        let dumpable = unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) };
+        assert_eq!(dumpable, 0);
+    }
+
+    #[test]
     // @spec:AC-126
     fn an_existing_legacy_mapfile_is_moved_once_and_never_overwritten() {
         let dir = tempfile::tempdir().unwrap();

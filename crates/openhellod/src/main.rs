@@ -65,6 +65,19 @@ fn disable_core_dumps() {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::disable_core_dumps;
+
+    // @spec:AC-128
+    #[test]
+    fn disabling_core_dumps_clears_the_process_dumpable_flag() {
+        disable_core_dumps();
+        let dumpable = unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) };
+        assert_eq!(dumpable, 0);
+    }
+}
+
 fn main() -> ExitCode {
     disable_core_dumps();
     let config = match Config::parse(command_line()) {
