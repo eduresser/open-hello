@@ -45,6 +45,8 @@ RestrictNamespaces=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources @mount @debug @cpu-emulation @obsolete @raw-io @reboot @swap
+# @privileged includes @chown; keyd hands its ticket socket to the unprivileged openhellod.
+SystemCallFilter=@chown
 SystemCallErrorNumber=EPERM
 
 [Install]

@@ -425,6 +425,17 @@ fn openhellod_service_runs_unprivileged_with_no_access_to_the_admin_files() {
     assert!(unit.contains("DeviceAllow=/dev/tpmrm0 rw"), "template-key unseal still needs the TPM: {unit}");
 }
 
+// @spec:AC-127
+#[test]
+fn keyd_can_hand_its_ticket_socket_to_the_unprivileged_openhellod() {
+    let unit = fs::read_to_string(repo().join("packaging/openhello-keyd.service")).unwrap();
+    let lines: Vec<&str> = unit.lines().collect();
+    assert!(lines.contains(&"CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_CHOWN"), "{unit}");
+    let deny = lines.iter().position(|l| l.starts_with("SystemCallFilter=~") && l.contains("@privileged")).expect("keyd denies @privileged");
+    let chown = lines.iter().position(|l| *l == "SystemCallFilter=@chown").expect("@privileged also denies chown");
+    assert!(chown > deny, "@chown must be re-allowed after the @privileged deny: {unit}");
+}
+
 // @spec:AC-125
 #[test]
 fn the_admin_helper_unit_keeps_the_root_powers_openhellod_gave_up() {
