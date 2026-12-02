@@ -534,3 +534,52 @@ fn postinstall_enables_and_restarts_the_socket_activated_admin_helper() {
     assert!(calls.contains("systemctl enable openhello-keyd.service openhellod.service openhello-admin.socket"), "{calls}");
     assert!(calls.contains("systemctl restart openhello-admin.socket"), "{calls}");
 }
+
+fn gpg(home: &Path, args: &[&str]) -> std::process::Output {
+    Command::new("gpg").env("GNUPGHOME", home).args(["--batch", "--quiet"]).args(args).output().unwrap()
+}
+
+// @spec:AC-153
+// @spec:AC-154
+#[test]
+fn the_release_signs_the_arch_package_and_checksums_with_a_key_users_can_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let signer = dir.path().join("signer");
+    fs::create_dir(&signer).unwrap();
+    fs::set_permissions(&signer, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(gpg(&signer, &["--passphrase", "", "--quick-gen-key", "OpenHello Test <test@invalid>", "ed25519", "sign", "1d"]).status.success());
+    let key = dir.path().join("key.asc");
+    fs::write(&key, gpg(&signer, &["--armor", "--export-secret-keys"]).stdout).unwrap();
+    let dist = dir.path().join("dist");
+    fs::create_dir(&dist).unwrap();
+    fs::write(dist.join("openhello-1-1-x86_64.pkg.tar.zst"), b"package").unwrap();
+    fs::write(dist.join("SHA256SUMS"), b"sums").unwrap();
+
+    let out = Command::new(repo().join("scripts/sign-release.sh")).arg(&dist).arg(&key).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let user = dir.path().join("user");
+    fs::create_dir(&user).unwrap();
+    fs::set_permissions(&user, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(gpg(&user, &["--import", dist.join("openhello-signing-key.asc").to_str().unwrap()]).status.success());
+    let secret = gpg(&user, &["--list-secret-keys"]);
+    assert!(secret.stdout.is_empty(), "the published key must not carry the private part");
+    for (signature, file) in [("openhello-1-1-x86_64.pkg.tar.zst.sig", "openhello-1-1-x86_64.pkg.tar.zst"), ("SHA256SUMS.asc", "SHA256SUMS")] {
+        let verify = gpg(&user, &["--verify", dist.join(signature).to_str().unwrap(), dist.join(file).to_str().unwrap()]);
+        assert!(verify.status.success(), "{signature}: {}", String::from_utf8_lossy(&verify.stderr));
+    }
+    fs::write(dist.join("SHA256SUMS"), b"tampered").unwrap();
+    assert!(!gpg(&user, &["--verify", dist.join("SHA256SUMS.asc").to_str().unwrap(), dist.join("SHA256SUMS").to_str().unwrap()]).status.success());
+}
+
+// @spec:AC-153
+#[test]
+fn the_release_refuses_to_publish_unsigned_packages_and_opensuse_installs_without_the_unsigned_flag() {
+    let workflow = fs::read_to_string(repo().join(".github/workflows/release.yml")).unwrap();
+    assert!(workflow.contains("refusing to release unsigned packages"));
+    assert!(!workflow.contains("--allow-unsigned-rpm"));
+    assert!(workflow.contains("signed with a key other than the one in KEYS"));
+    assert!(!fs::read_to_string(repo().join("README.md")).unwrap().contains("--allow-unsigned-rpm"));
+    let nfpm = fs::read_to_string(repo().join("packaging/nfpm.yaml")).unwrap();
+    assert_eq!(nfpm.matches("key_file: ${OPENHELLO_SIGNING_KEY}").count(), 2);
+}

@@ -1,11 +1,22 @@
 {
   "feature": "release-supply-chain",
-  "timestamp": "2026-12-02T01:45:03.342Z",
-  "gitRev": "427ad6d",
+  "timestamp": "2026-12-02T13:38:33.870Z",
+  "gitRev": "a8c0afb",
   "command": "cargo test",
   "reporter": "exitcode",
   "exitCode": 0,
   "testsParsed": 0,
-  "results": {},
+  "results": {
+    "AC-153": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    },
+    "AC-154": {
+      "status": "pass",
+      "testName": null,
+      "method": "exitcode"
+    }
+  },
   "principles": {}
 }
