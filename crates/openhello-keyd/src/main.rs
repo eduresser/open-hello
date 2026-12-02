@@ -37,13 +37,24 @@ fn migrate_legacy_mapfile(current: &Path, legacy: &Path) -> Result<(), String> {
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("cannot prepare {}: {e}", dir.display()))?;
     }
-    std::fs::rename(legacy, current).map_err(|e| {
+    rename_or_copy(legacy, current).map_err(|e| {
         format!(
             "cannot migrate {} to {}: {e}",
             legacy.display(),
             current.display()
         )
     })
+}
+
+fn rename_or_copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+            std::fs::copy(from, to)?;
+            std::fs::remove_file(from)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 fn run(config: DaemonConfig) -> Result<(), String> {

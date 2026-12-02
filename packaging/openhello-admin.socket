@@ -5,6 +5,7 @@ Description=open-hello admin helper socket
 ListenStream=/run/openhello/admin.sock
 RuntimeDirectory=openhello
 RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 SocketMode=0660
 SocketGroup=openhello
 Accept=no
