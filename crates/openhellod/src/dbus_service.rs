@@ -19,6 +19,7 @@ use crate::admin_helper;
 use crate::backends::DaemonError;
 use crate::core::Biometrics;
 use crate::logging::{Level, Logger, Value};
+use crate::polkit::{PolkitClient, PolkitFuture};
 
 pub const BUS_NAME: &str = "io.openhello.Biometrics1";
 pub const OBJECT_PATH: &str = "/io/openhello/Biometrics1";
@@ -112,6 +113,14 @@ enum AdminOutcome {
     Unavailable,
 }
 
+enum AuthOutcome {
+    Authorized,
+    Denied,
+    Failed(String),
+    Unavailable,
+}
+
+#[derive(Clone)]
 struct AdminClient {
     path: PathBuf,
 }
@@ -121,33 +130,79 @@ impl AdminClient {
         Self { path: path.into() }
     }
 
-    fn request(&self, op: u8, uid: u32) -> AdminOutcome {
-        let Ok(mut stream) = UnixStream::connect(&self.path) else {
-            return AdminOutcome::Unavailable;
-        };
+    fn exchange(&self, op: u8, payload: &[u8]) -> Option<(u8, String)> {
+        let mut stream = UnixStream::connect(&self.path).ok()?;
         let _ = stream.set_read_timeout(Some(ADMIN_IO_TIMEOUT));
         let _ = stream.set_write_timeout(Some(ADMIN_IO_TIMEOUT));
-        let mut frame = vec![op, 0, 4];
-        frame.extend_from_slice(&uid.to_be_bytes());
-        if stream.write_all(&frame).is_err() {
-            return AdminOutcome::Unavailable;
-        }
+        let mut frame = vec![op];
+        frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        frame.extend_from_slice(payload);
+        stream.write_all(&frame).ok()?;
         let mut header = [0u8; 3];
-        if stream.read_exact(&mut header).is_err() {
-            return AdminOutcome::Unavailable;
-        }
+        stream.read_exact(&mut header).ok()?;
         let len = usize::from(u16::from_be_bytes([header[1], header[2]]));
         let mut message = vec![0u8; len];
-        if stream.read_exact(&mut message).is_err() {
+        stream.read_exact(&mut message).ok()?;
+        Some((header[0], String::from_utf8_lossy(&message).into_owned()))
+    }
+
+    fn request(&self, op: u8, uid: u32) -> AdminOutcome {
+        let Some((status, message)) = self.exchange(op, &uid.to_be_bytes()) else {
             return AdminOutcome::Unavailable;
-        }
-        let message = String::from_utf8_lossy(&message).into_owned();
-        match header[0] {
+        };
+        match status {
             admin_helper::STATUS_OK => AdminOutcome::Ok(message),
             admin_helper::STATUS_NOT_ADMIN => AdminOutcome::NotAdmin(message),
             admin_helper::STATUS_FAILED => AdminOutcome::Failed(message),
             _ => AdminOutcome::Unavailable,
         }
+    }
+
+    fn check_authorization(&self, uid: u32, action_id: &str, bus_name: &str) -> AuthOutcome {
+        let mut payload = Vec::with_capacity(4 + 1 + action_id.len() + 1 + bus_name.len());
+        payload.extend_from_slice(&uid.to_be_bytes());
+        payload.push(action_id.len() as u8);
+        payload.extend_from_slice(action_id.as_bytes());
+        payload.push(bus_name.len() as u8);
+        payload.extend_from_slice(bus_name.as_bytes());
+        let Some((status, message)) = self.exchange(admin_helper::OP_CHECK_AUTH, &payload) else {
+            return AuthOutcome::Unavailable;
+        };
+        match status {
+            admin_helper::STATUS_AUTHORIZED => AuthOutcome::Authorized,
+            admin_helper::STATUS_DENIED => AuthOutcome::Denied,
+            admin_helper::STATUS_FAILED => AuthOutcome::Failed(message),
+            _ => AuthOutcome::Unavailable,
+        }
+    }
+}
+
+pub struct AdminProxiedPolkit {
+    admin: AdminClient,
+}
+
+impl AdminProxiedPolkit {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { admin: AdminClient::new(path) }
+    }
+}
+
+impl PolkitClient for AdminProxiedPolkit {
+    fn is_authorized<'a>(&'a self, action_id: &'a str, bus_name: &'a str) -> PolkitFuture<'a> {
+        let admin = self.admin.clone();
+        let action_id = action_id.to_string();
+        let bus_name = bus_name.to_string();
+        Box::pin(async move {
+            // The target uid is only for the helper's own logging/parity with its other ops; by the
+            // time PolkitAuthorizer reaches the client, it has already enforced caller.uid == target_uid
+            // (or caller.uid == 0), and polkit's own decision depends only on bus_name, so 0 is inert here.
+            match blocking::unblock(move || admin.check_authorization(0, &action_id, &bus_name)).await {
+                AuthOutcome::Authorized => Ok(true),
+                AuthOutcome::Denied => Ok(false),
+                AuthOutcome::Failed(reason) => Err(reason),
+                AuthOutcome::Unavailable => Err("admin helper unavailable".to_string()),
+            }
+        })
     }
 }
 
@@ -761,5 +816,58 @@ mod tests {
         let (_dir, _helper, socket) = helper(my_uid() + 1);
         let client = AdminClient::new(socket);
         assert!(matches!(client.request(admin_helper::OP_STATUS, my_uid()), AdminOutcome::Unavailable));
+    }
+
+    fn fake_admin_server(status: u8, message: &'static [u8]) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("admin.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut header = [0u8; 3];
+                if stream.read_exact(&mut header).is_ok() {
+                    let len = usize::from(u16::from_be_bytes([header[1], header[2]]));
+                    let mut payload = vec![0u8; len];
+                    let _ = stream.read_exact(&mut payload);
+                    let mut reply = vec![status];
+                    reply.extend_from_slice(&(message.len() as u16).to_be_bytes());
+                    reply.extend_from_slice(message);
+                    let _ = stream.write_all(&reply);
+                }
+            }
+        });
+        (dir, socket)
+    }
+
+    // @spec:AC-160
+    #[test]
+    fn admin_proxied_polkit_maps_a_real_polkit_decision_through_the_admin_helper_wire_protocol() {
+        let (_dir, socket) = fake_admin_server(admin_helper::STATUS_AUTHORIZED, b"");
+        let client = AdminProxiedPolkit::new(socket);
+        let result = async_io::block_on(client.is_authorized("io.openhello.biometrics.purge", ":1.9"));
+        assert_eq!(result, Ok(true));
+    }
+
+    #[test]
+    fn admin_proxied_polkit_maps_denied_to_ok_false() {
+        let (_dir, socket) = fake_admin_server(admin_helper::STATUS_DENIED, b"");
+        let client = AdminProxiedPolkit::new(socket);
+        let result = async_io::block_on(client.is_authorized("io.openhello.biometrics.enroll-begin", ":1.9"));
+        assert_eq!(result, Ok(false));
+    }
+
+    #[test]
+    fn admin_proxied_polkit_maps_failed_to_an_error_carrying_the_reason() {
+        let (_dir, socket) = fake_admin_server(admin_helper::STATUS_FAILED, b"polkit unreachable");
+        let client = AdminProxiedPolkit::new(socket);
+        let result = async_io::block_on(client.is_authorized("io.openhello.biometrics.enroll-begin", ":1.9"));
+        assert_eq!(result, Err("polkit unreachable".to_string()));
+    }
+
+    #[test]
+    fn admin_proxied_polkit_reports_unavailable_when_nothing_listens() {
+        let client = AdminProxiedPolkit::new("/nonexistent/openhello-admin-test.sock");
+        let result = async_io::block_on(client.is_authorized("io.openhello.biometrics.enroll-begin", ":1.9"));
+        assert!(result.is_err());
     }
 }

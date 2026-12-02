@@ -8,10 +8,10 @@ use zbus::Connection;
 
 use crate::dbus_service::{Action, AuthFuture, Authorizer, Caller};
 
-const POLKIT_NAME: &str = "org.freedesktop.PolicyKit1";
-const POLKIT_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
-const POLKIT_INTERFACE: &str = "org.freedesktop.PolicyKit1.Authority";
-const ALLOW_USER_INTERACTION: u32 = 1;
+pub(crate) const POLKIT_NAME: &str = "org.freedesktop.PolicyKit1";
+pub(crate) const POLKIT_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
+pub(crate) const POLKIT_INTERFACE: &str = "org.freedesktop.PolicyKit1.Authority";
+pub(crate) const ALLOW_USER_INTERACTION: u32 = 1;
 
 pub type PolkitFuture<'a> = Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>>;
 

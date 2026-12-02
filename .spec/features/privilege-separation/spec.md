@@ -107,6 +107,12 @@ As the owner, I want the daemon that parses camera frames to run with as little 
 - **When** the admin code runs `visudo`/`sudo`, or the package scripts run
 - **Then** fixed absolute paths are used and the `OPENHELLO_PKG_*` overrides are ignored
 
+#### AC-160 — openhellod can still get a real polkit decision while unprivileged
+
+- **Given** openhellod runs as the dedicated `openhello` user (AC-124) and a caller asks for an action gated by real polkit (enrolling, capturing, committing or discarding a face sample, deleting face data, or switching the admin prompt to the caller's own password)
+- **When** openhellod would ask polkit's `CheckAuthorization` directly
+- **Then** polkit itself refuses that question outright, because only uid 0 or the subject's own uid may ask it about another identity, and openhellod is neither — so openhellod instead asks the already-root admin helper to perform the check on its behalf, and the user still sees the real interactive prompt and the real decision, exactly as when openhellod ran as root
+
 ## Out of scope
 
 - Confining both daemons in their own SELinux domains (follow-up; this feature only narrows the existing module).
@@ -119,6 +125,7 @@ As the owner, I want the daemon that parses camera frames to run with as little 
 | ASM-035 | "Full administrator" = `sudo -l -U user` lists `(ALL) ALL` or `(ALL : ALL) ALL`. Under openSUSE `targetpw` every user lists `ALL ALL=(ALL) ALL`, so there the real gate is knowing the root password: the installer typed it for `sudo`, and the window switch asks for it through `auth_admin` | open | — |
 | ASM-036 | openhellod works as a dedicated user with SupplementaryGroups=video tss (camera, emitter XU ioctl, TPM template key) | open | T-102 implemented and unit-tested this; real group-membership device access only provable on the VM pass (see T-102's report in the privilege-separation execution log). |
 | ASM-037 | The admin helper can be a socket-activated root service that identifies openhellod by its cgroup | invalidated | T-102: the codebase's established peer-identification pattern (keyd's ticket socket) uses SO_PEERCRED uid, not cgroup; the helper matches that instead — simpler and consistent, no behavior change needed. |
+| ASM-038 | Running openhellod as the dedicated `openhello` user would not disturb its own calls into real polkit | invalidated | Found on the owner's fedora-kde VM (2026-12-02): polkit's `CheckAuthorization` refuses outright — "Only trusted callers (e.g. uid 0 or an action owner)" — any question about a subject whose uid differs from the caller's own uid, unless the caller is uid 0. Every action routed through `PolkitAuthorizer` (all of enroll, purge, both sudo-switch actions) silently failed this way once openhellod stopped running as root; `Verify`/`VerifyForSignIn`/`Identify` were unaffected since they never consult real polkit. AC-160 is the fix: proxy the check through the already-root admin helper. |
 
 ## Open questions
 

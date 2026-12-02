@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -9,17 +10,23 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use zbus::zvariant::Value;
+
+use crate::polkit::{ALLOW_USER_INTERACTION, POLKIT_INTERFACE, POLKIT_NAME, POLKIT_PATH};
 use crate::polkit_admin::PolkitAdminStore;
 use crate::sudo_policy::{SudoPolicy, SudoPolicyStore};
 
 pub const OP_STATUS: u8 = 1;
 pub const OP_USE_OWN: u8 = 2;
 pub const OP_RESTORE: u8 = 3;
+pub const OP_CHECK_AUTH: u8 = 4;
 
 pub const STATUS_REFUSED: u8 = 0;
 pub const STATUS_OK: u8 = 1;
 pub const STATUS_NOT_ADMIN: u8 = 2;
 pub const STATUS_FAILED: u8 = 3;
+pub const STATUS_AUTHORIZED: u8 = 4;
+pub const STATUS_DENIED: u8 = 5;
 
 pub const SWITCHED_POLICY: &str = "switched";
 pub const DEFAULT_SOCKET: &str = "/run/openhello/admin.sock";
@@ -58,7 +65,19 @@ impl AdminHelperSocket {
         config: AdminHelperConfig,
         unlink_on_drop: Option<PathBuf>,
     ) -> Self {
+        Self::serve_with_check_auth(listener, sudo, admin, check_auth, config, unlink_on_drop)
+    }
+
+    fn serve_with_check_auth(
+        listener: UnixListener,
+        sudo: Arc<SudoPolicyStore>,
+        admin: Arc<PolkitAdminStore>,
+        check_auth_fn: CheckAuthFn,
+        config: AdminHelperConfig,
+        unlink_on_drop: Option<PathBuf>,
+    ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
+        let config = Arc::new(config);
         let thread = {
             let stop = stop.clone();
             std::thread::spawn(move || {
@@ -67,7 +86,10 @@ impl AdminHelperSocket {
                         break;
                     }
                     if let Ok(stream) = stream {
-                        serve_connection(&sudo, &admin, &config, stream);
+                        let sudo = sudo.clone();
+                        let admin = admin.clone();
+                        let config = config.clone();
+                        std::thread::spawn(move || serve_connection(&sudo, &admin, check_auth_fn, &config, stream));
                     }
                 }
             })
@@ -91,7 +113,9 @@ impl Drop for AdminHelperSocket {
     }
 }
 
-fn serve_connection(sudo: &SudoPolicyStore, admin: &PolkitAdminStore, config: &AdminHelperConfig, mut stream: UnixStream) {
+type CheckAuthFn = fn(&str, &str) -> (u8, String);
+
+fn serve_connection(sudo: &SudoPolicyStore, admin: &PolkitAdminStore, check_auth_fn: CheckAuthFn, config: &AdminHelperConfig, mut stream: UnixStream) {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     if !peer_allowed(&stream, config) {
@@ -99,23 +123,48 @@ fn serve_connection(sudo: &SudoPolicyStore, admin: &PolkitAdminStore, config: &A
         return;
     }
     while let Some((op, payload)) = read_frame(&mut stream) {
-        let Some(uid) = decode_uid(&payload) else {
-            let _ = write_frame(&mut stream, STATUS_REFUSED, b"malformed request");
-            return;
-        };
-        let (status, message) = dispatch(sudo, admin, op, uid);
+        let (status, message) = dispatch(sudo, admin, check_auth_fn, op, &payload);
         if write_frame(&mut stream, status, message.as_bytes()).is_err() {
             return;
         }
     }
 }
 
-fn dispatch(sudo: &SudoPolicyStore, admin: &PolkitAdminStore, op: u8, uid: u32) -> (u8, String) {
+fn malformed() -> (u8, String) {
+    (STATUS_REFUSED, "malformed request".to_string())
+}
+
+fn dispatch(sudo: &SudoPolicyStore, admin: &PolkitAdminStore, check_auth_fn: CheckAuthFn, op: u8, payload: &[u8]) -> (u8, String) {
     match op {
-        OP_STATUS => (STATUS_OK, status_policy(sudo, uid)),
-        OP_USE_OWN => use_own(sudo, admin, uid),
-        OP_RESTORE => restore(sudo, admin, uid),
+        OP_STATUS => decode_uid(payload).map_or_else(malformed, |uid| (STATUS_OK, status_policy(sudo, uid))),
+        OP_USE_OWN => decode_uid(payload).map_or_else(malformed, |uid| use_own(sudo, admin, uid)),
+        OP_RESTORE => decode_uid(payload).map_or_else(malformed, |uid| restore(sudo, admin, uid)),
+        OP_CHECK_AUTH => decode_check_auth(payload).map_or_else(malformed, |(_uid, action_id, bus_name)| check_auth_fn(&action_id, &bus_name)),
         _ => (STATUS_REFUSED, "unknown operation".to_string()),
+    }
+}
+
+fn check_auth(action_id: &str, bus_name: &str) -> (u8, String) {
+    let system = match zbus::blocking::Connection::system() {
+        Ok(system) => system,
+        Err(e) => return (STATUS_FAILED, format!("cannot reach the system bus: {e}")),
+    };
+    let subject = ("system-bus-name", HashMap::from([("name", Value::from(bus_name))]));
+    let details: HashMap<&str, &str> = HashMap::new();
+    let reply = match system.call_method(
+        Some(POLKIT_NAME),
+        POLKIT_PATH,
+        Some(POLKIT_INTERFACE),
+        "CheckAuthorization",
+        &(subject, action_id, details, ALLOW_USER_INTERACTION, ""),
+    ) {
+        Ok(reply) => reply,
+        Err(e) => return (STATUS_FAILED, format!("polkit CheckAuthorization failed: {e}")),
+    };
+    match reply.body().deserialize::<(bool, bool, HashMap<String, String>)>() {
+        Ok((true, _, _)) => (STATUS_AUTHORIZED, String::new()),
+        Ok((false, _, _)) => (STATUS_DENIED, String::new()),
+        Err(e) => (STATUS_FAILED, format!("unexpected polkit reply: {e}")),
     }
 }
 
@@ -157,6 +206,20 @@ fn restore(sudo: &SudoPolicyStore, admin: &PolkitAdminStore, uid: u32) -> (u8, S
 
 fn decode_uid(payload: &[u8]) -> Option<u32> {
     Some(u32::from_be_bytes(payload.try_into().ok()?))
+}
+
+fn decode_check_auth(payload: &[u8]) -> Option<(u32, String, String)> {
+    let uid = u32::from_be_bytes(payload.get(0..4)?.try_into().ok()?);
+    let mut cursor = 4usize;
+    let action_len = *payload.get(cursor)? as usize;
+    cursor += 1;
+    let action_id = String::from_utf8(payload.get(cursor..cursor + action_len)?.to_vec()).ok()?;
+    cursor += action_len;
+    let bus_len = *payload.get(cursor)? as usize;
+    cursor += 1;
+    let bus_name = String::from_utf8(payload.get(cursor..cursor + bus_len)?.to_vec()).ok()?;
+    cursor += bus_len;
+    (cursor == payload.len()).then_some((uid, action_id, bus_name))
 }
 
 fn read_frame(stream: &mut UnixStream) -> Option<(u8, Vec<u8>)> {
@@ -229,6 +292,41 @@ mod tests {
         (header[0], message)
     }
 
+    fn request_check_auth(stream: &mut ClientStream, uid: u32, action_id: &str, bus_name: &str) -> (u8, Vec<u8>) {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&uid.to_be_bytes());
+        payload.push(action_id.len() as u8);
+        payload.extend_from_slice(action_id.as_bytes());
+        payload.push(bus_name.len() as u8);
+        payload.extend_from_slice(bus_name.as_bytes());
+        let mut frame = vec![OP_CHECK_AUTH, 0, 0];
+        frame[1..3].copy_from_slice(&(payload.len() as u16).to_be_bytes());
+        frame.extend_from_slice(&payload);
+        stream.write_all(&frame).unwrap();
+        let mut header = [0u8; 3];
+        stream.read_exact(&mut header).unwrap();
+        let len = usize::from(u16::from_be_bytes([header[1], header[2]]));
+        let mut message = vec![0u8; len];
+        stream.read_exact(&mut message).unwrap();
+        (header[0], message)
+    }
+
+    fn unused_check_auth(_action_id: &str, _bus_name: &str) -> (u8, String) {
+        panic!("check_auth must not be called for a non-check-auth operation");
+    }
+
+    fn echoing_check_auth(action_id: &str, bus_name: &str) -> (u8, String) {
+        (STATUS_AUTHORIZED, format!("{action_id}|{bus_name}"))
+    }
+
+    fn denying_check_auth(_action_id: &str, _bus_name: &str) -> (u8, String) {
+        (STATUS_DENIED, String::new())
+    }
+
+    fn failing_check_auth(_action_id: &str, _bus_name: &str) -> (u8, String) {
+        (STATUS_FAILED, "polkit unreachable".to_string())
+    }
+
     fn my_uid() -> u32 {
         unsafe { libc::getuid() }
     }
@@ -245,7 +343,7 @@ mod tests {
         let (server, mut client) = pair();
         let (sudo, admin, _dir) = stores();
         let config = AdminHelperConfig { path: "/unused".into(), allowed_uid: my_uid() + 1, expected_exe: None };
-        std::thread::spawn(move || serve_connection(&sudo, &admin, &config, server));
+        std::thread::spawn(move || serve_connection(&sudo, &admin, unused_check_auth, &config, server));
         let mut reply = [0u8; 3];
         client.read_exact(&mut reply).unwrap();
         assert_eq!(reply, [STATUS_REFUSED, 0, 0]);
@@ -256,7 +354,7 @@ mod tests {
         let (server, mut client) = pair();
         let (sudo, admin, _dir) = stores();
         let config = AdminHelperConfig { path: "/unused".into(), allowed_uid: my_uid(), expected_exe: None };
-        std::thread::spawn(move || serve_connection(&sudo, &admin, &config, server));
+        std::thread::spawn(move || serve_connection(&sudo, &admin, unused_check_auth, &config, server));
         let (status, message) = request(&mut client, OP_STATUS, my_uid());
         assert_eq!(status, STATUS_OK);
         assert_eq!(message, b"unavailable");
@@ -267,7 +365,7 @@ mod tests {
         let (server, mut client) = pair();
         let (sudo, admin, _dir) = stores();
         let config = AdminHelperConfig { path: "/unused".into(), allowed_uid: my_uid(), expected_exe: None };
-        std::thread::spawn(move || serve_connection(&sudo, &admin, &config, server));
+        std::thread::spawn(move || serve_connection(&sudo, &admin, unused_check_auth, &config, server));
         let (status, message) = request(&mut client, OP_USE_OWN, my_uid());
         assert_eq!(status, STATUS_NOT_ADMIN);
         assert_eq!(message, b"this account is not an administrator");
@@ -278,7 +376,7 @@ mod tests {
         let (server, mut client) = pair();
         let (sudo, admin, _dir) = stores();
         let config = AdminHelperConfig { path: "/unused".into(), allowed_uid: my_uid(), expected_exe: None };
-        std::thread::spawn(move || serve_connection(&sudo, &admin, &config, server));
+        std::thread::spawn(move || serve_connection(&sudo, &admin, unused_check_auth, &config, server));
         let (status, message) = request(&mut client, OP_RESTORE, my_uid());
         assert_eq!(status, STATUS_OK);
         assert_eq!(message, b"unavailable");
@@ -289,7 +387,7 @@ mod tests {
         let (server, mut client) = pair();
         let (sudo, admin, _dir) = stores();
         let config = AdminHelperConfig { path: "/unused".into(), allowed_uid: my_uid(), expected_exe: Some("/nonexistent/openhellod".into()) };
-        std::thread::spawn(move || serve_connection(&sudo, &admin, &config, server));
+        std::thread::spawn(move || serve_connection(&sudo, &admin, unused_check_auth, &config, server));
         let mut reply = [0u8; 3];
         client.read_exact(&mut reply).unwrap();
         assert_eq!(reply, [STATUS_REFUSED, 0, 0]);
@@ -300,7 +398,7 @@ mod tests {
         let (server, mut client) = pair();
         let (sudo, admin, _dir) = stores();
         let config = AdminHelperConfig { path: "/unused".into(), allowed_uid: my_uid(), expected_exe: None };
-        std::thread::spawn(move || serve_connection(&sudo, &admin, &config, server));
+        std::thread::spawn(move || serve_connection(&sudo, &admin, unused_check_auth, &config, server));
         let mut frame = vec![OP_STATUS, 0xFF, 0xFF];
         client.write_all(&mut frame).unwrap();
         let mut reply = [0u8; 3];
@@ -314,5 +412,89 @@ mod tests {
         let name = String::from_utf8_lossy(&name).trim().to_string();
         assert_eq!(uid_for_user_name(&name), Some(my_uid()));
         assert_eq!(uid_for_user_name("no-such-openhello-test-account"), None);
+    }
+
+    // @spec:AC-160
+    #[test]
+    fn check_auth_round_trips_the_decoded_action_id_and_bus_name_to_the_checker() {
+        let (server, mut client) = pair();
+        let (sudo, admin, _dir) = stores();
+        let config = AdminHelperConfig { path: "/unused".into(), allowed_uid: my_uid(), expected_exe: None };
+        std::thread::spawn(move || serve_connection(&sudo, &admin, echoing_check_auth, &config, server));
+        let (status, message) = request_check_auth(&mut client, 1000, "io.openhello.biometrics.purge", ":1.77");
+        assert_eq!(status, STATUS_AUTHORIZED);
+        assert_eq!(message, b"io.openhello.biometrics.purge|:1.77");
+    }
+
+    #[test]
+    fn check_auth_maps_a_denied_answer_to_status_denied() {
+        let (server, mut client) = pair();
+        let (sudo, admin, _dir) = stores();
+        let config = AdminHelperConfig { path: "/unused".into(), allowed_uid: my_uid(), expected_exe: None };
+        std::thread::spawn(move || serve_connection(&sudo, &admin, denying_check_auth, &config, server));
+        let (status, _) = request_check_auth(&mut client, 1000, "io.openhello.biometrics.enroll-begin", ":1.1");
+        assert_eq!(status, STATUS_DENIED);
+    }
+
+    #[test]
+    fn check_auth_maps_a_polkit_failure_to_status_failed_with_the_reason() {
+        let (server, mut client) = pair();
+        let (sudo, admin, _dir) = stores();
+        let config = AdminHelperConfig { path: "/unused".into(), allowed_uid: my_uid(), expected_exe: None };
+        std::thread::spawn(move || serve_connection(&sudo, &admin, failing_check_auth, &config, server));
+        let (status, message) = request_check_auth(&mut client, 1000, "io.openhello.biometrics.enroll-begin", ":1.1");
+        assert_eq!(status, STATUS_FAILED);
+        assert_eq!(message, b"polkit unreachable");
+    }
+
+    #[test]
+    fn a_malformed_check_auth_payload_is_refused_without_calling_the_checker() {
+        let (server, mut client) = pair();
+        let (sudo, admin, _dir) = stores();
+        let config = AdminHelperConfig { path: "/unused".into(), allowed_uid: my_uid(), expected_exe: None };
+        std::thread::spawn(move || serve_connection(&sudo, &admin, unused_check_auth, &config, server));
+        let frame = vec![OP_CHECK_AUTH, 0, 2, 0, 0];
+        client.write_all(&frame).unwrap();
+        let mut header = [0u8; 3];
+        client.read_exact(&mut header).unwrap();
+        let len = usize::from(u16::from_be_bytes([header[1], header[2]]));
+        let mut message = vec![0u8; len];
+        client.read_exact(&mut message).unwrap();
+        assert_eq!(header[0], STATUS_REFUSED);
+        assert_eq!(message, b"malformed request");
+    }
+
+    fn slow_check_auth(_action_id: &str, _bus_name: &str) -> (u8, String) {
+        std::thread::sleep(Duration::from_millis(300));
+        (STATUS_AUTHORIZED, String::new())
+    }
+
+    #[test]
+    fn a_slow_check_auth_request_does_not_stall_a_concurrent_status_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("admin.sock");
+        let sudo = Arc::new(SudoPolicyStore::new(dir.path().join("sudoers.d"), "/nonexistent/sudo", "/nonexistent/visudo"));
+        let admin = Arc::new(PolkitAdminStore::new(dir.path().join("rules.d")));
+        let config = AdminHelperConfig { path: socket.clone(), allowed_uid: my_uid(), expected_exe: None };
+        let listener = UnixListener::bind(&socket).unwrap();
+        // Drop needs a path to reconnect to in order to wake the blocked accept-loop thread; None
+        // (as production uses for a systemd-activated listener that is never dropped while serving)
+        // would otherwise hang this test's `drop(helper)` forever.
+        let helper = AdminHelperSocket::serve_with_check_auth(listener, sudo, admin, slow_check_auth, config, Some(socket.clone()));
+
+        let mut slow = ClientStream::connect(&socket).unwrap();
+        let slow_thread = std::thread::spawn(move || request_check_auth(&mut slow, my_uid(), "io.openhello.biometrics.purge", ":1.1"));
+        std::thread::sleep(Duration::from_millis(50));
+
+        let started = std::time::Instant::now();
+        let mut fast = ClientStream::connect(&socket).unwrap();
+        let (status, message) = request(&mut fast, OP_STATUS, my_uid());
+        assert!(started.elapsed() < Duration::from_millis(250), "the fast request waited on the slow one: {:?}", started.elapsed());
+        assert_eq!(status, STATUS_OK);
+        assert_eq!(message, b"unavailable");
+
+        let (slow_status, _) = slow_thread.join().unwrap();
+        assert_eq!(slow_status, STATUS_AUTHORIZED);
+        drop(helper);
     }
 }

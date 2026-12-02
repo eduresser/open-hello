@@ -1,13 +1,14 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use openhellod::admin_helper;
 use openhellod::config::{AuthMode, BusKind, Config};
 use openhellod::core::Biometrics;
 use openhellod::keyd_client::KeydClient;
 use openhellod::logging::Logger;
-use openhellod::dbus_service::{Authorizer, RootOnlyAuthorizer, Service, BUS_NAME, OBJECT_PATH};
+use openhellod::dbus_service::{AdminProxiedPolkit, Authorizer, RootOnlyAuthorizer, Service, BUS_NAME, OBJECT_PATH};
 use openhellod::plugin_loader::{EnginePlugin, SensorPlugin, StoragePlugin};
-use openhellod::polkit::{DbusPolkit, PolkitAuthorizer};
+use openhellod::polkit::PolkitAuthorizer;
 use openhellod::ticket_client::TicketClient;
 
 const USAGE: &str = "usage: openhellod --sensor-lib PATH --engine-lib PATH --storage-lib PATH --device /dev/videoN \
@@ -25,7 +26,7 @@ fn run(config: Config) -> Result<(), String> {
         .with_ticket_client(TicketClient::from_env())
         .with_keyd_client(KeydClient::from_env());
     let authorizer: Arc<dyn Authorizer> = match config.auth {
-        AuthMode::Polkit => Arc::new(PolkitAuthorizer::new(Arc::new(DbusPolkit))),
+        AuthMode::Polkit => Arc::new(PolkitAuthorizer::new(Arc::new(AdminProxiedPolkit::new(admin_helper::DEFAULT_SOCKET)))),
         AuthMode::RootOnly => Arc::new(RootOnlyAuthorizer),
     };
     let service = Service::new(core, authorizer);

@@ -5544,6 +5544,141 @@
       "firstSeen": "2026-12-02T01:45:15.516Z",
       "lastSeen": "2026-12-02T01:48:08.798Z",
       "gitRev": "1f06da3"
+    },
+    "VERIFY_FAILED::privilege-separation::AC-117": {
+      "code": "VERIFY_FAILED",
+      "feature": "privilege-separation",
+      "ref": "AC-117",
+      "occurrences": 1,
+      "firstSeen": "2026-12-02T04:05:18.588Z",
+      "lastSeen": "2026-12-02T04:05:18.588Z",
+      "gitRev": "7af2dbd"
+    },
+    "VERIFY_FAILED::privilege-separation::AC-118": {
+      "code": "VERIFY_FAILED",
+      "feature": "privilege-separation",
+      "ref": "AC-118",
+      "occurrences": 1,
+      "firstSeen": "2026-12-02T04:05:18.588Z",
+      "lastSeen": "2026-12-02T04:05:18.588Z",
+      "gitRev": "7af2dbd"
+    },
+    "VERIFY_FAILED::privilege-separation::AC-119": {
+      "code": "VERIFY_FAILED",
+      "feature": "privilege-separation",
+      "ref": "AC-119",
+      "occurrences": 1,
+      "firstSeen": "2026-12-02T04:05:18.588Z",
+      "lastSeen": "2026-12-02T04:05:18.588Z",
+      "gitRev": "7af2dbd"
+    },
+    "VERIFY_FAILED::privilege-separation::AC-120": {
+      "code": "VERIFY_FAILED",
+      "feature": "privilege-separation",
+      "ref": "AC-120",
+      "occurrences": 1,
+      "firstSeen": "2026-12-02T04:05:18.588Z",
+      "lastSeen": "2026-12-02T04:05:18.588Z",
+      "gitRev": "7af2dbd"
+    },
+    "VERIFY_FAILED::privilege-separation::AC-121": {
+      "code": "VERIFY_FAILED",
+      "feature": "privilege-separation",
+      "ref": "AC-121",
+      "occurrences": 1,
+      "firstSeen": "2026-12-02T04:05:18.588Z",
+      "lastSeen": "2026-12-02T04:05:18.588Z",
+      "gitRev": "7af2dbd"
+    },
+    "VERIFY_FAILED::privilege-separation::AC-122": {
+      "code": "VERIFY_FAILED",
+      "feature": "privilege-separation",
+      "ref": "AC-122",
+      "occurrences": 1,
+      "firstSeen": "2026-12-02T04:05:18.588Z",
+      "lastSeen": "2026-12-02T04:05:18.588Z",
+      "gitRev": "7af2dbd"
+    },
+    "VERIFY_FAILED::privilege-separation::AC-123": {
+      "code": "VERIFY_FAILED",
+      "feature": "privilege-separation",
+      "ref": "AC-123",
+      "occurrences": 1,
+      "firstSeen": "2026-12-02T04:05:18.588Z",
+      "lastSeen": "2026-12-02T04:05:18.588Z",
+      "gitRev": "7af2dbd"
+    },
+    "VERIFY_FAILED::privilege-separation::AC-124": {
+      "code": "VERIFY_FAILED",
+      "feature": "privilege-separation",
+      "ref": "AC-124",
+      "occurrences": 1,
+      "firstSeen": "2026-12-02T04:05:18.588Z",
+      "lastSeen": "2026-12-02T04:05:18.588Z",
+      "gitRev": "7af2dbd"
+    },
+    "VERIFY_FAILED::privilege-separation::AC-125": {
+      "code": "VERIFY_FAILED",
+      "feature": "privilege-separation",
+      "ref": "AC-125",
+      "occurrences": 1,
+      "firstSeen": "2026-12-02T04:05:18.588Z",
+      "lastSeen": "2026-12-02T04:05:18.588Z",
+      "gitRev": "7af2dbd"
+    },
+    "VERIFY_FAILED::privilege-separation::AC-126": {
+      "code": "VERIFY_FAILED",
+      "feature": "privilege-separation",
+      "ref": "AC-126",
+      "occurrences": 1,
+      "firstSeen": "2026-12-02T04:05:18.588Z",
+      "lastSeen": "2026-12-02T04:05:18.588Z",
+      "gitRev": "7af2dbd"
+    },
+    "VERIFY_FAILED::privilege-separation::AC-127": {
+      "code": "VERIFY_FAILED",
+      "feature": "privilege-separation",
+      "ref": "AC-127",
+      "occurrences": 1,
+      "firstSeen": "2026-12-02T04:05:18.588Z",
+      "lastSeen": "2026-12-02T04:05:18.588Z",
+      "gitRev": "7af2dbd"
+    },
+    "VERIFY_FAILED::privilege-separation::AC-128": {
+      "code": "VERIFY_FAILED",
+      "feature": "privilege-separation",
+      "ref": "AC-128",
+      "occurrences": 1,
+      "firstSeen": "2026-12-02T04:05:18.588Z",
+      "lastSeen": "2026-12-02T04:05:18.588Z",
+      "gitRev": "7af2dbd"
+    },
+    "VERIFY_FAILED::privilege-separation::AC-129": {
+      "code": "VERIFY_FAILED",
+      "feature": "privilege-separation",
+      "ref": "AC-129",
+      "occurrences": 1,
+      "firstSeen": "2026-12-02T04:05:18.588Z",
+      "lastSeen": "2026-12-02T04:05:18.588Z",
+      "gitRev": "7af2dbd"
+    },
+    "VERIFY_FAILED::privilege-separation::AC-130": {
+      "code": "VERIFY_FAILED",
+      "feature": "privilege-separation",
+      "ref": "AC-130",
+      "occurrences": 1,
+      "firstSeen": "2026-12-02T04:05:18.588Z",
+      "lastSeen": "2026-12-02T04:05:18.588Z",
+      "gitRev": "7af2dbd"
+    },
+    "VERIFY_FAILED::privilege-separation::AC-160": {
+      "code": "VERIFY_FAILED",
+      "feature": "privilege-separation",
+      "ref": "AC-160",
+      "occurrences": 1,
+      "firstSeen": "2026-12-02T04:05:18.588Z",
+      "lastSeen": "2026-12-02T04:05:18.588Z",
+      "gitRev": "7af2dbd"
     }
   }
 }
