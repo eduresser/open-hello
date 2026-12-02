@@ -62,6 +62,9 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), AdminFailure> {
             say(format!("polkit: {}", polkit_state(polkit.is_own(uid))));
         }
         Action::OwnPassword => {
+            if !sudo.is_full_administrator(uid) {
+                return Err(failed("this account is not an administrator".into()));
+            }
             let before = sudo.detect(uid);
             let policy = sudo.use_own_password(uid).map_err(failed)?;
             polkit.use_own_identity(uid, before != SudoPolicy::OwnPassword).map_err(failed)?;

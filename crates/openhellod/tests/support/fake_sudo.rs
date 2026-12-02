@@ -24,6 +24,10 @@ pub enum Reads {
 
 impl FakeSudo {
     pub fn new(defaults: &str, visudo: Visudo, reads: Reads) -> Self {
+        Self::with_commands(defaults, visudo, reads, "    (ALL) ALL")
+    }
+
+    pub fn with_commands(defaults: &str, visudo: Visudo, reads: Reads, commands: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let drop_ins = dir.path().join("etc/sudoers.d");
         let extra = match reads {
@@ -34,7 +38,7 @@ impl FakeSudo {
             Reads::Nothing => String::new(),
         };
         let sudo = format!(
-            "#!/bin/sh\n[ -n \"$FAKE_PROBE\" ] && exit 0\necho \"$*\" >> {log}\nprintf 'Matching Defaults entries for %s on host:\\n' \"$4\"\nprintf '%s' '{defaults}'\n{extra}\nprintf '\\n\\nUser %s may run the following commands on host:\\n    (ALL) ALL\\n' \"$4\"\n",
+            "#!/bin/sh\n[ -n \"$FAKE_PROBE\" ] && exit 0\necho \"$*\" >> {log}\nprintf 'Matching Defaults entries for %s on host:\\n' \"$4\"\nprintf '%s' '{defaults}'\n{extra}\nprintf '\\n\\nUser %s may run the following commands on host:\\n' \"$4\"\nprintf '%s\\n' '{commands}'\n",
             log = dir.path().join("sudo.log").display(),
         );
         let visudo = match visudo {

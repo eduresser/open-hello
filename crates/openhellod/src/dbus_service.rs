@@ -633,6 +633,15 @@ impl Service {
     ) -> Result<String, ServiceError> {
         self.authorize(conn, &header, Action::SudoOwnPassword, uid).await?;
         let (store, admin) = (self.sudo.clone(), self.polkit_admin.clone());
+        let is_admin = blocking::unblock({
+            let store = store.clone();
+            move || store.is_full_administrator(uid)
+        })
+        .await;
+        if !is_admin {
+            self.logger.log(Level::Warn, "sudo-policy-not-administrator", &[("uid", Value::Uid(uid))]);
+            return Err(fdo::Error::AuthFailed("this account is not an administrator".into()).into());
+        }
         let switched = blocking::unblock(move || {
             let before = store.detect(uid);
             let policy = store.use_own_password(uid)?;

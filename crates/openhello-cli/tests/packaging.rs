@@ -289,6 +289,16 @@ fn the_packaged_selinux_module_only_widens_the_polkit_helper_and_login_manager_d
     assert!(packaged_destinations().contains(&"/usr/share/openhello/selinux/openhello.cil".to_string()));
 }
 
+// @spec:AC-120
+#[test]
+fn the_sudo_own_password_polkit_prompt_says_the_account_becomes_an_administrator() {
+    let policy = fs::read_to_string(repo().join("crates/openhellod/io.openhello.Biometrics1.policy")).unwrap();
+    let action = policy.split("id=\"io.openhello.biometrics.sudo-own-password\"").nth(1).unwrap();
+    let message = action.split("<message>").nth(1).unwrap().split("</message>").next().unwrap();
+    assert!(message.contains("administrator"), "{message}");
+    assert!(message.contains("own password or face") || message.contains("own password or its face"), "{message}");
+}
+
 #[test]
 fn readme_documents_the_same_user_and_wrapper_managed_stack_limitations() {
     let readme = fs::read_to_string(repo().join("README.md")).unwrap();

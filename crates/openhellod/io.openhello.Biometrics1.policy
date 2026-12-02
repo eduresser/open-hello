@@ -66,8 +66,8 @@
     </defaults>
   </action>
   <action id="io.openhello.biometrics.sudo-own-password">
-    <description>Let sudo ask for your own password or face</description>
-    <message>Administrator authentication is required to let sudo accept your own password or face instead of the root password</message>
+    <description>Make this account an administrator for its own password or face</description>
+    <message>Administrator authentication is required to make this account an administrator that can use its own password or face for admin prompts, instead of the root password</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>

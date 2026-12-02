@@ -8,6 +8,8 @@ use std::process::Command;
 const SYSTEM_DROP_IN_DIR: &str = "/etc/sudoers.d";
 const TARGET_PASSWORD_OPTIONS: [&str; 3] = ["targetpw", "rootpw", "runaspw"];
 const DEFAULTS_HEADER: &str = "Matching Defaults entries for ";
+const COMMANDS_HEADER: &str = "may run the following commands";
+const FULL_ADMIN_GRANTS: [&str; 2] = ["(ALL) ALL", "(ALL : ALL) ALL"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SudoPolicy {
@@ -49,6 +51,14 @@ pub fn policy_from_listing(listing: &str) -> SudoPolicy {
     }
 }
 
+pub fn grants_full_administrator(listing: &str) -> bool {
+    listing
+        .lines()
+        .skip_while(|line| !line.contains(COMMANDS_HEADER))
+        .skip(1)
+        .any(|line| FULL_ADMIN_GRANTS.contains(&line.trim()))
+}
+
 fn split_entries(text: &str) -> Vec<&str> {
     let mut entries = Vec::new();
     let (mut start, mut quoted) = (0, false);
@@ -86,11 +96,23 @@ impl SudoPolicyStore {
     }
 
     pub fn detect(&self, uid: u32) -> SudoPolicy {
-        let Some(user) = user_name(uid) else { return SudoPolicy::Unavailable };
-        match Command::new(&self.sudo).args(["-n", "-l", "-U", &user]).env("LC_ALL", "C").output() {
-            Ok(output) => policy_from_listing(&String::from_utf8_lossy(&output.stdout)),
-            Err(_) => SudoPolicy::Unavailable,
+        match self.listing(uid) {
+            Some(listing) => policy_from_listing(&listing),
+            None => SudoPolicy::Unavailable,
         }
+    }
+
+    pub fn is_full_administrator(&self, uid: u32) -> bool {
+        match self.listing(uid) {
+            Some(listing) => policy_from_listing(&listing) == SudoPolicy::RootPassword || grants_full_administrator(&listing),
+            None => false,
+        }
+    }
+
+    fn listing(&self, uid: u32) -> Option<String> {
+        let user = user_name(uid)?;
+        let output = Command::new(&self.sudo).args(["-n", "-l", "-U", &user]).env("LC_ALL", "C").output().ok()?;
+        Some(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
     pub fn use_own_password(&self, uid: u32) -> Result<SudoPolicy, String> {
