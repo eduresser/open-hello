@@ -47,6 +47,17 @@ impl TicketSocket {
             .map_err(|e| failure("binding the ticket socket", &e.to_string(), &[]))?;
         std::fs::set_permissions(&config.path, std::fs::Permissions::from_mode(0o600))
             .map_err(|e| failure("securing the ticket socket", &e.to_string(), &[]))?;
+        // keyd runs as root, but openhellod (the only allowed peer) no longer does; a root:root,
+        // 0600 socket file would deny its connect() outright, before peer_allowed() ever runs.
+        // Best-effort: without CAP_CHOWN (a dev/test run, or a misconfigured unit) this just
+        // warns, matching this codebase's other non-fatal ownership setup (e.g. postinstall.sh).
+        if let Err(e) = std::os::unix::fs::chown(&config.path, Some(config.allowed_uid), None) {
+            log(
+                Level::Warn,
+                "ticket-socket-chown-failed",
+                &[("reason", Value::Reason(e.to_string()))],
+            );
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
             let stop = stop.clone();
